@@ -8,6 +8,9 @@
           default_on: true
           templates: [es, common]
 
+`teams` on the entry that masks limits it to callers whose key belongs to one of
+those LiteLLM team ids; without it, every caller is masked.
+
 Or as two entries with one mode each, `pre_call` with the templates and `post_call`
 without: every entry in a LiteLLM process shares the tokens of a request.
 
@@ -179,14 +182,17 @@ def _restore_openai_chunk(
 
 
 class Guardrail(CustomGuardrail):
-    def __init__(self, templates: list[str] = (), **kwargs) -> None:
+    def __init__(self, templates: list[str] = (), teams: list[str] = (), **kwargs) -> None:
         modes = kwargs.get("event_hook") or []
         if "pre_call" in ([modes] if isinstance(modes, str) else modes) and not templates:
             raise ValueError("ach-masker: an entry with mode pre_call needs `templates`")
         super().__init__(**kwargs)
         self._detectors = load(templates)
+        self._teams = frozenset(teams)
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        if self._teams and user_api_key_dict.team_id not in self._teams:
+            return data
         session = Session(self._detectors)
         if "system" in data:
             data["system"] = _content(data["system"], session.mask)
