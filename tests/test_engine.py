@@ -44,6 +44,8 @@ def test_tokens_do_not_depend_on_a_later_turn():
         "tarjeta 4111 1111 1111 1112",  # fails Luhn
         "timestamp 1765432109876",  # 13 digits, not a card
         "CIF A58818502",
+        "tel 612 345 678",  # no country prefix: any nine digits would match
+        "pedido 612345678",
     ],
 )
 def test_value_failing_its_check_is_left_alone(text):
@@ -56,7 +58,7 @@ def test_value_failing_its_check_is_left_alone(text):
         ("NIE X1234567L", "NIE <NIE_1>"),
         ("CIF A58818501", "CIF <CIF_1>"),
         ("tel +34 612 345 678.", "tel <PHONE_1>."),
-        ("tel 612345678", "tel <PHONE_1>"),
+        ("tel 0034612345678", "tel <PHONE_1>"),
         ("tarjeta 4111 1111 1111 1111", "tarjeta <CREDIT_CARD_1>"),
         ("IBAN ES9121000418450200051332 BIC CAIXESBB", "IBAN <IBAN_1> BIC CAIXESBB"),
         ("IBAN ES91 2100 0418 4502 0005 1332 BIC CAIXESBB", "IBAN <IBAN_1> BIC CAIXESBB"),
