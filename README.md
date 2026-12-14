@@ -97,6 +97,14 @@ guardrails:
       default_on: true
 ```
 
+To mask only some callers, list their LiteLLM team ids on the entry that
+masks. Without `teams`, every caller is masked.
+
+```yaml
+      templates: [es, common]
+      teams: [ach-env-letters]
+```
+
 LiteLLM starts without a guardrail whose configuration it refuses, and only
 logs it. After a change, check the startup log for `Skipping guardrail`.
 
@@ -117,6 +125,8 @@ Tested against LiteLLM 1.113.4 with a fake model (`tests/test_litellm.py`).
 - A conversation the provider stores (`previous_response_id` on the Responses
   API) is not supported: each request numbers its tokens from 1, so a token of
   an earlier turn can be restored to another value.
+- LiteLLM's loggers record the request masked and the answer with its values
+  restored.
 - A value the model writes on its own goes to the client as it is; it is masked
   from the next request on.
 - A token the model alters (another case, a space inside) is not restored.

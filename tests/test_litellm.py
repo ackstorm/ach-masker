@@ -424,3 +424,26 @@ def test_an_entry_that_masks_needs_templates():
     with pytest.raises(ValueError):
         Guardrail(guardrail_name="mask", event_hook=["pre_call", "post_call"])
     Guardrail(guardrail_name="restore", event_hook="post_call")
+
+
+def test_teams_limits_masking_to_the_callers_listed():
+    import asyncio
+
+    from litellm.proxy._types import UserAPIKeyAuth
+
+    from ach_masker.litellm_guardrail import _SESSIONS, Guardrail
+
+    guardrail = Guardrail(
+        templates=["es"], teams=["ach-env-masker"], guardrail_name="mask", event_hook="pre_call"
+    )
+
+    def masked(team: str | None) -> str:
+        data = {"litellm_call_id": f"call-{team}", "messages": [{"role": "user", "content": f"DNI {DNI}"}]}
+        asyncio.run(guardrail.async_pre_call_hook(UserAPIKeyAuth(team_id=team), None, data, "acompletion"))
+        return data["messages"][0]["content"]
+
+    assert masked("ach-user-ana@example.com") == f"DNI {DNI}"
+    assert masked(None) == f"DNI {DNI}"
+    assert _SESSIONS == {}
+    assert masked("ach-env-masker") == "DNI <DNI_1>"
+    _SESSIONS.clear()
