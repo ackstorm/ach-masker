@@ -107,6 +107,10 @@ masks. Without `teams`, every caller is masked.
       teams: [ach-env-letters]
 ```
 
+Every run is reported to LiteLLM's logs under the name of the entry that masks:
+that it ran, how long it took, and how many values of each type it masked
+(`{"DNI": 1, "EMAIL": 2}`), never the values.
+
 LiteLLM starts without a guardrail whose configuration it refuses, and only
 logs it. After a change, check the startup log for `Skipping guardrail`.
 

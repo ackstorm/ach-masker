@@ -18,9 +18,11 @@ Thinking blocks are signed by the model, so they pass untouched in both directio
 """
 
 import json
+import time
 from collections.abc import Callable
 
 from litellm.integrations.custom_guardrail import CustomGuardrail
+from litellm.types.guardrails import GuardrailEventHooks
 from litellm.types.utils import ModelResponse, ModelResponseStream
 
 from .engine import Restorer, Session
@@ -193,6 +195,7 @@ class Guardrail(CustomGuardrail):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         if self._teams and user_api_key_dict.team_id not in self._teams:
             return data
+        start = time.time()
         session = Session(self._detectors)
         if "system" in data:
             data["system"] = _content(data["system"], session.mask)
@@ -210,6 +213,18 @@ class Guardrail(CustomGuardrail):
                 _rewrite_item(item, session.mask, session.mask)
         if session.originals:
             _SESSIONS[data["litellm_call_id"]] = session
+        end = time.time()
+        # What LiteLLM logs of this run: how many values of each type, never the values.
+        self.add_standard_logging_guardrail_information_to_request_data(
+            guardrail_json_response=dict(session.counts),
+            request_data=data,
+            guardrail_status="success",
+            start_time=start,
+            end_time=end,
+            duration=end - start,
+            masked_entity_count=dict(session.counts),
+            event_type=GuardrailEventHooks.pre_call,
+        )
         return data
 
     async def async_post_call_failure_hook(self, request_data, *args, **kwargs):
