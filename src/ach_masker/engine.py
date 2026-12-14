@@ -35,7 +35,7 @@ class Session:
         self._detectors = tuple(detectors)
         self.originals: dict[str, str] = {}
         self._tokens: dict[str, str] = {}
-        self._counts: dict[str, int] = {}
+        self.counts: dict[str, int] = {}
 
     def mask(self, text: str) -> str:
         spans = sorted(
@@ -52,7 +52,7 @@ class Session:
 
     def _token(self, type_: str, value: str) -> str:
         if value not in self._tokens:
-            self._counts[type_] = number = self._counts.get(type_, 0) + 1
+            self.counts[type_] = number = self.counts.get(type_, 0) + 1
             token = f"<{type_}_{number}>"
             self._tokens[value] = token
             self.originals[token] = value

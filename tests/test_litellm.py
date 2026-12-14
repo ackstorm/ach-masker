@@ -224,6 +224,20 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+LOGGED: list[Path] = []
+LOGGER = """
+import json
+from pathlib import Path
+from litellm.integrations.custom_logger import CustomLogger
+
+class Logged(CustomLogger):
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        info = (kwargs.get("standard_logging_object") or {}).get("guardrail_information")
+        with Path(__file__).with_name("logged.jsonl").open("a") as f:
+            f.write(json.dumps(info, default=str) + "\\n")
+
+instance = Logged()
+"""
 ONE_ENTRY = """
   - guardrail_name: personal-data-mask
     litellm_params:
@@ -260,8 +274,12 @@ model_list:
     litellm_params: {{model: anthropic/claude-fake, api_key: fake, api_base: {upstream}}}
   - model_name: gpt-fake
     litellm_params: {{model: openai/gpt-fake, api_key: fake, api_base: {upstream}/v1}}
+litellm_settings:
+  callbacks: [logged.instance]
 guardrails:{request.param}"""
     )
+    config.with_name("logged.py").write_text(LOGGER)
+    LOGGED[:] = [config.with_name("logged.jsonl")]
     port = free_port()
     log = config.with_name("litellm.log").open("w")
     litellm = Path(sys.executable).with_name("litellm")
@@ -447,3 +465,18 @@ def test_teams_limits_masking_to_the_callers_listed():
     assert _SESSIONS == {}
     assert masked("ach-env-masker") == "DNI <DNI_1>"
     _SESSIONS.clear()
+
+
+def test_litellm_logs_each_run_and_what_it_masked(proxy):
+    (log,) = LOGGED
+    log.write_text("")
+    ask(proxy, "/v1/chat/completions", stream=False)
+    for _ in range(40):
+        if log.read_text().strip():
+            break
+        time.sleep(0.25)
+    (line,) = log.read_text().splitlines()
+    (run,) = [g for g in json.loads(line) if g["guardrail_name"] == "personal-data-mask"]
+    assert run["guardrail_status"] == "success"
+    assert run["masked_entity_count"] == {"EMAIL": 1, "DNI": 1, "IBAN": 1}
+    assert DNI not in line and EMAIL not in line
