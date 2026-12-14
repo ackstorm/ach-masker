@@ -314,7 +314,7 @@ def ask(url: str, route: str, stream: bool) -> tuple[str, str]:
         timeout=60,
     )
     assert response.status_code == 200, response.text
-    assert "<redacted:" not in response.text
+    assert not TOKEN.search(response.text)
     if not stream:
         answer = response.json()
         if route == "/v1/responses":
@@ -358,7 +358,7 @@ def test_model_gets_tokens_and_client_gets_values(proxy, route, stream):
     (sent,) = RECEIVED
     for value in (DNI, IBAN, EMAIL):
         assert value not in sent
-    assert set(TOKEN.findall(sent)) == {"<redacted:EMAIL:1>", "<redacted:DNI:1>", "<redacted:IBAN:1>"}
+    assert set(TOKEN.findall(sent)) == {"<EMAIL_1>", "<DNI_1>", "<IBAN_1>"}
 
     expected = f"Carta para {DNI}, {EMAIL}, {IBAN}. Fin"
     assert text == expected
@@ -371,14 +371,14 @@ def test_anthropic_stream_restores_whatever_way_the_bytes_are_cut():
 
     session = Session(load(["es", "common"]))
     session.mask(PROMPT)
-    text = "Carta para <redacted:DNI:1> y <redacted:EMAIL:1>. Fin <redacted:IBA"
+    text = "Carta para <DNI_1> y <EMAIL_1>. Fin <IBA"
     raw = "".join(FakeModel.anthropic_events(text, {"content": text})).encode()
 
     def read(stream_bytes: bytes) -> tuple[str, str]:
         deltas = [json.loads(line[6:]).get("delta", {}) for line in stream_bytes.decode().splitlines() if line.startswith("data: {")]
         return "".join(d.get("text", "") for d in deltas), "".join(d.get("partial_json", "") for d in deltas)
 
-    restored = f"Carta para {DNI} y {EMAIL}. Fin <redacted:IBA"
+    restored = f"Carta para {DNI} y {EMAIL}. Fin <IBA"
     for size in (1, 7, 64, len(raw)):
         stream = _AnthropicStream(session)
         out = b"".join(stream.feed(raw[i : i + size]) for i in range(0, len(raw), size)) + stream.end()
@@ -406,14 +406,14 @@ def test_hooks_leave_thinking_alone_and_forget_the_request():
         await guardrail.async_pre_call_hook(None, None, data, "anthropic_messages")
 
         async def upstream():
-            yield b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<redacted:DNI:1>"}}\n\n'
+            yield b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<DNI_1>"}}\n\n'
 
         return [c async for c in guardrail.async_post_call_streaming_iterator_hook(None, upstream(), data)]
 
     (chunk,) = asyncio.run(run())
     assistant, user = data["messages"]
-    assert assistant["content"] == [thinking, {"type": "text", "text": "DNI <redacted:DNI:1>"}]
-    assert user["content"][0]["content"] == "<redacted:EMAIL:1>"
+    assert assistant["content"] == [thinking, {"type": "text", "text": "DNI <DNI_1>"}]
+    assert user["content"][0]["content"] == "<EMAIL_1>"
     assert DNI.encode() in chunk
     assert _SESSIONS == {}
 

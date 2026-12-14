@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
-TOKEN = re.compile(r"<redacted:[A-Z0-9_]+:\d+>")
+TOKEN = re.compile(r"<[A-Z0-9_]+_\d+>")
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ class Session:
     def _token(self, type_: str, value: str) -> str:
         if value not in self._tokens:
             self._counts[type_] = number = self._counts.get(type_, 0) + 1
-            token = f"<redacted:{type_}:{number}>"
+            token = f"<{type_}_{number}>"
             self._tokens[value] = token
             self.originals[token] = value
         return self._tokens[value]

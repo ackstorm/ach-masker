@@ -9,8 +9,8 @@ model never receives them and the person still reads them.
 
 ```
 The person writes    Redacta la carta para ana@example.com, DNI 12345678Z.
-The model receives   Redacta la carta para <redacted:EMAIL:1>, DNI <redacted:DNI:1>.
-The model answers    Estimada <redacted:EMAIL:1>, su DNI <redacted:DNI:1> ...
+The model receives   Redacta la carta para <EMAIL_1>, DNI <DNI_1>.
+The model answers    Estimada <EMAIL_1>, su DNI <DNI_1> ...
 The person reads     Estimada ana@example.com, su DNI 12345678Z ...
 ```
 
@@ -39,7 +39,7 @@ Write your own the same way and pass its path, which must end in `.toml`:
 
 ```toml
 [[detector]]
-type = "EMPLOYEE"            # appears in the token: <redacted:EMPLOYEE:1>
+type = "EMPLOYEE"            # appears in the token: <EMPLOYEE_1>
 pattern = '\bEMP-\d{5}\b'    # Python regular expression
 check = "luhn"               # optional
 ```
@@ -56,7 +56,7 @@ from ach_masker import Session, load
 
 session = Session(load(["es", "common", "/etc/acme/employees.toml"]))
 masked = session.mask("DNI 12345678Z")        # one session per request
-session.restore("su DNI <redacted:DNI:1>")
+session.restore("su DNI <DNI_1>")
 
 restorer = session.restorer()                 # for a streamed answer
 for chunk in chunks:
@@ -120,7 +120,7 @@ Tested against LiteLLM 1.113.4 with a fake model (`tests/test_litellm.py`).
 - A value the model writes on its own goes to the client as it is; it is masked
   from the next request on.
 - A token the model alters (another case, a space inside) is not restored.
-- A text that already contains `<redacted:TYPE:N>` literally can be restored to
+- A text that already contains `<TYPE_N>` literally can be restored to
   a value of the request that got the same token.
 
 ## Develop
