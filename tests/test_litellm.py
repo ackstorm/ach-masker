@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -13,7 +14,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ach_masker.engine import TOKEN
+import ach_masker
+from ach_masker.engine import SESSIONS, TOKEN
 
 DNI, IBAN, EMAIL = "12345678Z", "ES91 2100 0418 4502 0005 1332", "ana@example.com"
 PROMPT = f"Redacta la carta para {EMAIL}, DNI {DNI}, cuenta {IBAN}."
@@ -232,9 +234,9 @@ from litellm.integrations.custom_logger import CustomLogger
 
 class Logged(CustomLogger):
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
-        info = (kwargs.get("standard_logging_object") or {}).get("guardrail_information")
+        runs = (kwargs.get("standard_logging_object") or {}).get("guardrail_information")
         with Path(__file__).with_name("logged.jsonl").open("a") as f:
-            f.write(json.dumps(info, default=str) + "\\n")
+            f.write(json.dumps({"call": kwargs["litellm_call_id"], "runs": runs}, default=str) + "\\n")
 
 instance = Logged()
 """
@@ -261,8 +263,13 @@ ONE_MODE_PER_ENTRY = """
 """
 
 
-@pytest.fixture(scope="module", params=[ONE_ENTRY, ONE_MODE_PER_ENTRY], ids=["one-entry", "one-mode-per-entry"])
+@pytest.fixture(
+    scope="module",
+    params=[(ONE_ENTRY, False), (ONE_MODE_PER_ENTRY, False), (ONE_MODE_PER_ENTRY, True)],
+    ids=["one-entry", "one-mode-per-entry", "package-beside-config"],
+)
 def proxy(request, tmp_path_factory):
+    entries, beside_config = request.param
     model = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     upstream = f"http://127.0.0.1:{model.server_port}"
@@ -276,10 +283,19 @@ model_list:
     litellm_params: {{model: openai/gpt-fake, api_key: fake, api_base: {upstream}/v1}}
 litellm_settings:
   callbacks: [logged.instance]
-guardrails:{request.param}"""
+guardrails:{entries}"""
     )
     config.with_name("logged.py").write_text(LOGGER)
     LOGGED[:] = [config.with_name("logged.jsonl")]
+    env = {
+        **os.environ,
+        "LITELLM_MASTER_KEY": KEY,
+        "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY": "true",
+    }
+    if beside_config:
+        # LiteLLM runs a module it finds beside config.yaml once per guardrail entry.
+        shutil.copytree(Path(ach_masker.__file__).parent, config.with_name("ach_masker"))
+        env["PYTHONPATH"] = str(config.parent)
     port = free_port()
     log = config.with_name("litellm.log").open("w")
     litellm = Path(sys.executable).with_name("litellm")
@@ -287,11 +303,7 @@ guardrails:{request.param}"""
         [litellm, "--config", config, "--port", str(port)],
         stdout=log,
         stderr=subprocess.STDOUT,
-        env={
-            **os.environ,
-            "LITELLM_MASTER_KEY": KEY,
-            "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY": "true",
-        },
+        env=env,
     )
     url = f"http://127.0.0.1:{port}"
     try:
@@ -408,7 +420,7 @@ def test_anthropic_stream_restores_whatever_way_the_bytes_are_cut():
 def test_hooks_leave_thinking_alone_and_forget_the_request():
     import asyncio
 
-    from ach_masker.litellm_guardrail import _SESSIONS, Guardrail
+    from ach_masker.litellm_guardrail import Guardrail
 
     guardrail = Guardrail(templates=["es", "common"], guardrail_name="mask", event_hook="pre_call")
     thinking = {"type": "thinking", "thinking": f"el DNI {DNI}", "signature": "sig"}
@@ -433,7 +445,7 @@ def test_hooks_leave_thinking_alone_and_forget_the_request():
     assert assistant["content"] == [thinking, {"type": "text", "text": "DNI <DNI_1>"}]
     assert user["content"][0]["content"] == "<EMAIL_1>"
     assert DNI.encode() in chunk
-    assert _SESSIONS == {}
+    assert SESSIONS == {}
 
 
 def test_an_entry_that_masks_needs_templates():
@@ -449,7 +461,7 @@ def test_teams_limits_masking_to_the_callers_listed():
 
     from litellm.proxy._types import UserAPIKeyAuth
 
-    from ach_masker.litellm_guardrail import _SESSIONS, Guardrail
+    from ach_masker.litellm_guardrail import Guardrail
 
     guardrail = Guardrail(
         templates=["es"], teams=["ach-env-masker"], guardrail_name="mask", event_hook="pre_call"
@@ -462,21 +474,27 @@ def test_teams_limits_masking_to_the_callers_listed():
 
     assert masked("ach-user-ana@example.com") == f"DNI {DNI}"
     assert masked(None) == f"DNI {DNI}"
-    assert _SESSIONS == {}
+    assert SESSIONS == {}
     assert masked("ach-env-masker") == "DNI <DNI_1>"
-    _SESSIONS.clear()
+    SESSIONS.clear()
 
 
 def test_litellm_logs_each_run_and_what_it_masked(proxy):
     (log,) = LOGGED
-    log.write_text("")
-    ask(proxy, "/v1/chat/completions", stream=False)
+    response = httpx.post(
+        proxy + "/v1/chat/completions",
+        json={"model": "gpt-fake", "messages": [{"role": "user", "content": PROMPT}]},
+        headers={"authorization": f"Bearer {KEY}"},
+        timeout=60,
+    )
+    call = response.headers["x-litellm-call-id"]
     for _ in range(40):
-        if log.read_text().strip():
+        lines = [line for line in log.read_text().splitlines() if call in line] if log.exists() else []
+        if lines:
             break
         time.sleep(0.25)
-    (line,) = log.read_text().splitlines()
-    (run,) = [g for g in json.loads(line) if g["guardrail_name"] == "personal-data-mask"]
+    (line,) = lines
+    (run,) = [g for g in json.loads(line)["runs"] if g["guardrail_name"] == "personal-data-mask"]
     assert run["guardrail_status"] == "success"
     assert run["masked_entity_count"] == {"EMAIL": 1, "DNI": 1, "IBAN": 1}
     assert DNI not in line and EMAIL not in line

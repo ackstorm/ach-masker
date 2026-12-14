@@ -25,12 +25,11 @@ from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.types.guardrails import GuardrailEventHooks
 from litellm.types.utils import ModelResponse, ModelResponseStream
 
-from .engine import Restorer, Session
+from .engine import SESSIONS, Restorer, Session
 from .templates import load
 
 _DELTA_FIELDS = {"text_delta": "text", "input_json_delta": "partial_json"}
 _TEXT_PARTS = {"input_text", "output_text", "text"}
-_SESSIONS: dict[str, Session] = {}
 
 
 def _json_escaped(value: str) -> str:
@@ -212,7 +211,7 @@ class Guardrail(CustomGuardrail):
             for item in items if isinstance(items, list) else []:
                 _rewrite_item(item, session.mask, session.mask)
         if session.originals:
-            _SESSIONS[data["litellm_call_id"]] = session
+            SESSIONS[data["litellm_call_id"]] = session
         end = time.time()
         # What LiteLLM logs of this run: how many values of each type, never the values.
         self.add_standard_logging_guardrail_information_to_request_data(
@@ -228,10 +227,10 @@ class Guardrail(CustomGuardrail):
         return data
 
     async def async_post_call_failure_hook(self, request_data, *args, **kwargs):
-        _SESSIONS.pop(request_data.get("litellm_call_id"), None)
+        SESSIONS.pop(request_data.get("litellm_call_id"), None)
 
     async def async_post_call_success_hook(self, data, user_api_key_dict, response):
-        session = _SESSIONS.pop(data.get("litellm_call_id"), None)
+        session = SESSIONS.pop(data.get("litellm_call_id"), None)
         if session is None:
             return response
         if isinstance(response, ModelResponse):
@@ -254,7 +253,7 @@ class Guardrail(CustomGuardrail):
     async def async_post_call_streaming_iterator_hook(
         self, user_api_key_dict, response, request_data
     ):
-        session = _SESSIONS.pop(request_data.get("litellm_call_id"), None)
+        session = SESSIONS.pop(request_data.get("litellm_call_id"), None)
         if session is None:
             async for chunk in response:
                 yield chunk
