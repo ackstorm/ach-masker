@@ -1,0 +1,21 @@
+# Spain
+
+[[detector]]
+type = "DNI"
+pattern = '\b\d{8}-?[A-Za-z]\b'
+check = "es_dni"
+
+[[detector]]
+type = "NIE"
+pattern = '\b[XYZxyz]-?\d{7}-?[A-Za-z]\b'
+check = "es_nie"
+
+[[detector]]
+type = "CIF"
+pattern = '\b[ABCDEFGHJNPQRSUVWabcdefghjnpqrsuvw]-?\d{7}-?[0-9A-Ja-j]\b'
+check = "es_cif"
+
+# Nine digits starting 6-9, with or without the +34 / 0034 prefix.
+[[detector]]
+type = "PHONE"
+pattern = '(?<![\w+.-])(?:(?:\+|00)34[ -]?)?[6-9](?:[ -]?\d){8}(?![\w-])'

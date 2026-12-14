@@ -1,0 +1,402 @@
+"""A real LiteLLM proxy with the guardrail, in front of a fake model that answers with the tokens it got."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ach_masker.engine import TOKEN
+
+DNI, IBAN, EMAIL = "12345678Z", "ES91 2100 0418 4502 0005 1332", "ana@example.com"
+PROMPT = f"Redacta la carta para {EMAIL}, DNI {DNI}, cuenta {IBAN}."
+SYSTEM = f"Firma siempre como {EMAIL}."
+RECEIVED: list[str] = []
+KEY = "sk-test"  # a fixture value: the proxy only talks to the fake model
+
+
+def pieces(text: str, size: int = 5) -> list[str]:
+    return [text[i : i + size] for i in range(0, len(text), size)]
+
+
+class FakeModel(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["content-length"])).decode()
+        RECEIVED.append(raw)
+        body = json.loads(raw)
+        text = "Carta para " + ", ".join(sorted(set(TOKEN.findall(raw)))) + ". Fin"
+        tool = {"path": "carta.txt", "content": text}
+        anthropic = self.path.endswith("/messages")
+        if self.path.endswith("/responses"):
+            events = self.responses_events(text, tool)
+            if body.get("stream"):
+                self.reply("text/event-stream", "".join(events).encode())
+            else:
+                self.reply("application/json", json.dumps(self.responses_body(text, tool)).encode())
+        elif body.get("stream"):
+            events = self.anthropic_events(text, tool) if anthropic else self.openai_events(text, tool)
+            self.reply("text/event-stream", "".join(events).encode())
+        elif anthropic:
+            self.reply(
+                "application/json",
+                json.dumps(
+                    {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "claude-fake",
+                        "content": [
+                            {"type": "text", "text": text},
+                            {"type": "tool_use", "id": "toolu_1", "name": "write", "input": tool},
+                        ],
+                        "stop_reason": "tool_use",
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 1, "output_tokens": 1},
+                    }
+                ).encode(),
+            )
+        else:
+            call = {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "write", "arguments": json.dumps(tool)},
+            }
+            self.reply(
+                "application/json",
+                json.dumps(
+                    {
+                        "id": "c1",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": "gpt-fake",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": text, "tool_calls": [call]},
+                                "finish_reason": "tool_calls",
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    }
+                ).encode(),
+            )
+
+    def reply(self, content_type: str, body: bytes):
+        self.send_response(200)
+        self.send_header("content-type", content_type)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    @staticmethod
+    def anthropic_events(text: str, tool: dict) -> list[str]:
+        def event(kind: str, **fields) -> str:
+            return f"event: {kind}\ndata: {json.dumps({'type': kind, **fields})}\n\n"
+
+        message = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-fake",
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        tool_block = {"type": "tool_use", "id": "toolu_1", "name": "write", "input": {}}
+        return [
+            event("message_start", message=message),
+            event("content_block_start", index=0, content_block={"type": "text", "text": ""}),
+            *(
+                event("content_block_delta", index=0, delta={"type": "text_delta", "text": p})
+                for p in pieces(text)
+            ),
+            event("content_block_stop", index=0),
+            event("content_block_start", index=1, content_block=tool_block),
+            *(
+                event("content_block_delta", index=1, delta={"type": "input_json_delta", "partial_json": p})
+                for p in pieces(json.dumps(tool))
+            ),
+            event("content_block_stop", index=1),
+            event("message_delta", delta={"stop_reason": "tool_use", "stop_sequence": None}, usage={"output_tokens": 1}),
+            event("message_stop"),
+        ]
+
+    @staticmethod
+    def responses_body(text: str, tool: dict) -> dict:
+        message = {
+            "type": "message",
+            "id": "msg_1",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        }
+        call = {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "write",
+            "arguments": json.dumps(tool),
+            "status": "completed",
+        }
+        return {
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": "gpt-fake",
+            "output": [message, call],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        }
+
+    @classmethod
+    def responses_events(cls, text: str, tool: dict) -> list[str]:
+        numbers = iter(range(10_000))
+
+        def event(kind: str, **fields) -> str:
+            body = {"type": kind, "sequence_number": next(numbers), **fields}
+            return f"event: {kind}\ndata: {json.dumps(body)}\n\n"
+
+        done = cls.responses_body(text, tool)
+        message, call = done["output"]
+        part = message["content"][0]
+        at = {"item_id": "msg_1", "output_index": 0, "content_index": 0}
+        return [
+            event("response.created", response={**done, "status": "in_progress", "output": []}),
+            event("response.output_item.added", output_index=0, item={**message, "content": []}),
+            event("response.content_part.added", **at, part={**part, "text": ""}),
+            *(event("response.output_text.delta", **at, delta=p) for p in pieces(text)),
+            event("response.output_text.done", **at, text=text),
+            event("response.content_part.done", **at, part=part),
+            event("response.output_item.done", output_index=0, item=message),
+            event("response.output_item.added", output_index=1, item={**call, "arguments": ""}),
+            *(
+                event("response.function_call_arguments.delta", item_id="fc_1", output_index=1, delta=p)
+                for p in pieces(call["arguments"])
+            ),
+            event("response.function_call_arguments.done", item_id="fc_1", output_index=1, arguments=call["arguments"]),
+            event("response.output_item.done", output_index=1, item=call),
+            event("response.completed", response=done),
+        ]
+
+    @staticmethod
+    def openai_events(text: str, tool: dict) -> list[str]:
+        def chunk(delta: dict, finish: str | None = None) -> str:
+            body = {
+                "id": "c1",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "gpt-fake",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            }
+            return f"data: {json.dumps(body)}\n\n"
+
+        def arguments(part: str) -> dict:
+            return {"tool_calls": [{"index": 0, "function": {"arguments": part}}]}
+
+        first_call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "write", "arguments": ""}}
+        return [
+            chunk({"role": "assistant", "content": ""}),
+            *(chunk({"content": p}) for p in pieces(text)),
+            chunk({"tool_calls": [first_call]}),
+            *(chunk(arguments(p)) for p in pieces(json.dumps(tool))),
+            chunk({}, "tool_calls"),
+            "data: [DONE]\n\n",
+        ]
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def proxy(tmp_path_factory):
+    model = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    upstream = f"http://127.0.0.1:{model.server_port}"
+    config = tmp_path_factory.mktemp("litellm") / "config.yaml"
+    config.write_text(
+        f"""
+model_list:
+  - model_name: claude-fake
+    litellm_params: {{model: anthropic/claude-fake, api_key: fake, api_base: {upstream}}}
+  - model_name: gpt-fake
+    litellm_params: {{model: openai/gpt-fake, api_key: fake, api_base: {upstream}/v1}}
+guardrails:
+  - guardrail_name: personal-data-mask
+    litellm_params:
+      guardrail: ach_masker.litellm_guardrail.Guardrail
+      mode: [pre_call, post_call]
+      default_on: true
+      templates: [es, common]
+"""
+    )
+    port = free_port()
+    log = config.with_name("litellm.log").open("w")
+    litellm = Path(sys.executable).with_name("litellm")
+    process = subprocess.Popen(
+        [litellm, "--config", config, "--port", str(port)],
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        env={
+            **os.environ,
+            "LITELLM_MASTER_KEY": KEY,
+            "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY": "true",
+        },
+    )
+    url = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(120):
+            try:
+                if httpx.get(f"{url}/health/liveliness", timeout=2).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            if process.poll() is not None:
+                break
+            time.sleep(1)
+        else:
+            pytest.fail(f"LiteLLM did not start; see {log.name}")
+        if process.poll() is not None:
+            pytest.fail(f"LiteLLM exited; see {log.name}")
+        yield url
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
+        model.shutdown()
+
+
+def ask(url: str, route: str, stream: bool) -> tuple[str, str]:
+    """The text and the tool input the client reads."""
+    messages = [{"role": "user", "content": PROMPT}]
+    if route == "/v1/messages":
+        body = {"model": "claude-fake", "max_tokens": 100, "system": SYSTEM, "messages": messages}
+    elif route == "/v1/responses":
+        body = {"model": "gpt-fake", "instructions": SYSTEM, "input": messages}
+    else:
+        body = {"model": "gpt-fake", "messages": [{"role": "system", "content": SYSTEM}, *messages]}
+    RECEIVED.clear()
+    response = httpx.post(
+        url + route,
+        json={**body, "stream": stream},
+        headers={"authorization": f"Bearer {KEY}", "anthropic-version": "2023-06-01"},
+        timeout=60,
+    )
+    assert response.status_code == 200, response.text
+    assert "<redacted:" not in response.text
+    if not stream:
+        answer = response.json()
+        if route == "/v1/responses":
+            message, call = answer["output"]
+            return message["content"][0]["text"], call["arguments"]
+        if route == "/v1/messages":
+            text, tool = answer["content"]
+            return text["text"], json.dumps(tool["input"])
+        message = answer["choices"][0]["message"]
+        return message["content"], message["tool_calls"][0]["function"]["arguments"]
+    text = tool = ""
+    for line in response.text.splitlines():
+        if not line.startswith("data: {"):
+            continue
+        event = json.loads(line[6:])
+        if route == "/v1/responses":
+            if event["type"] == "response.output_text.delta":
+                text += event["delta"]
+            elif event["type"] == "response.function_call_arguments.delta":
+                tool += event["delta"]
+            elif event["type"] == "response.completed":
+                message, call = event["response"]["output"]
+                assert (message["content"][0]["text"], call["arguments"]) == (text, tool)
+        elif route == "/v1/messages":
+            delta = event.get("delta", {})
+            text += delta.get("text", "")
+            tool += delta.get("partial_json", "")
+        else:
+            for choice in event["choices"]:
+                text += choice["delta"].get("content") or ""
+                for call in choice["delta"].get("tool_calls") or []:
+                    tool += call["function"].get("arguments") or ""
+    return text, tool
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "stream"])
+@pytest.mark.parametrize("route", ["/v1/messages", "/v1/chat/completions", "/v1/responses"])
+def test_model_gets_tokens_and_client_gets_values(proxy, route, stream):
+    text, tool = ask(proxy, route, stream)
+
+    (sent,) = RECEIVED
+    for value in (DNI, IBAN, EMAIL):
+        assert value not in sent
+    assert set(TOKEN.findall(sent)) == {"<redacted:EMAIL:1>", "<redacted:DNI:1>", "<redacted:IBAN:1>"}
+
+    expected = f"Carta para {DNI}, {EMAIL}, {IBAN}. Fin"
+    assert text == expected
+    assert json.loads(tool) == {"path": "carta.txt", "content": expected}
+
+
+def test_anthropic_stream_restores_whatever_way_the_bytes_are_cut():
+    from ach_masker import Session, load
+    from ach_masker.litellm_guardrail import _AnthropicStream
+
+    session = Session(load(["es", "common"]))
+    session.mask(PROMPT)
+    text = "Carta para <redacted:DNI:1> y <redacted:EMAIL:1>. Fin <redacted:IBA"
+    raw = "".join(FakeModel.anthropic_events(text, {"content": text})).encode()
+
+    def read(stream_bytes: bytes) -> tuple[str, str]:
+        deltas = [json.loads(line[6:]).get("delta", {}) for line in stream_bytes.decode().splitlines() if line.startswith("data: {")]
+        return "".join(d.get("text", "") for d in deltas), "".join(d.get("partial_json", "") for d in deltas)
+
+    restored = f"Carta para {DNI} y {EMAIL}. Fin <redacted:IBA"
+    for size in (1, 7, 64, len(raw)):
+        stream = _AnthropicStream(session)
+        out = b"".join(stream.feed(raw[i : i + size]) for i in range(0, len(raw), size)) + stream.end()
+        got_text, got_tool = read(out)
+        assert got_text == restored
+        assert json.loads(got_tool) == {"content": restored}
+
+
+def test_hooks_leave_thinking_alone_and_forget_the_request():
+    import asyncio
+
+    from ach_masker.litellm_guardrail import Guardrail
+
+    guardrail = Guardrail(templates=["es", "common"], guardrail_name="mask", event_hook="pre_call")
+    thinking = {"type": "thinking", "thinking": f"el DNI {DNI}", "signature": "sig"}
+    data = {
+        "litellm_call_id": "call-1",
+        "messages": [
+            {"role": "assistant", "content": [thinking, {"type": "text", "text": f"DNI {DNI}"}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": EMAIL}]},
+        ],
+    }
+
+    async def run() -> list:
+        await guardrail.async_pre_call_hook(None, None, data, "anthropic_messages")
+
+        async def upstream():
+            yield b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<redacted:DNI:1>"}}\n\n'
+
+        return [c async for c in guardrail.async_post_call_streaming_iterator_hook(None, upstream(), data)]
+
+    (chunk,) = asyncio.run(run())
+    assistant, user = data["messages"]
+    assert assistant["content"] == [thinking, {"type": "text", "text": "DNI <redacted:DNI:1>"}]
+    assert user["content"][0]["content"] == "<redacted:EMAIL:1>"
+    assert DNI.encode() in chunk
+    assert guardrail._sessions == {}

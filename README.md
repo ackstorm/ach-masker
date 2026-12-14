@@ -7,9 +7,107 @@ ID number, an IBAN, a phone number or an email address with a token. When the
 answer comes back, it puts the original values in place of the tokens, so the
 model never receives them and the person still reads them.
 
-## Status
+```
+The person writes    Redacta la carta para ana@example.com, DNI 12345678Z.
+The model receives   Redacta la carta para <redacted:EMAIL:1>, DNI <redacted:DNI:1>.
+The model answers    Estimada <redacted:EMAIL:1>, su DNI <redacted:DNI:1> ...
+The person reads     Estimada ana@example.com, su DNI 12345678Z ...
+```
 
-Design stage. There is no code yet.
+## How it works
+
+- **Detection** is a regular expression plus, where the value has one, its
+  checksum. There is no language model: names and postal addresses are not
+  detected.
+- **Tokens** are numbered in order of appearance, and a value keeps its token
+  everywhere in a request. Sending the same conversation with one more turn
+  gives the same tokens for the earlier turns, so a prompt cache still hits.
+- **Nothing is stored.** The tokens of a request live until its answer ends.
+- **Streamed answers** are restored as they arrive. Only a token cut by the end
+  of a chunk is held back, until the next chunk completes it.
+
+## Templates
+
+A template is a TOML file of detectors. Two ship with the package:
+
+| Template | Detects |
+|----------|---------|
+| `es` | `DNI`, `NIE`, `CIF` (each with its control character), `PHONE` (Spanish numbers, with or without `+34`) |
+| `common` | `EMAIL`, `IBAN` (any country, mod 97), `CREDIT_CARD` (Visa, Mastercard, American Express; Luhn) |
+
+Write your own the same way and pass its path, which must end in `.toml`:
+
+```toml
+[[detector]]
+type = "EMPLOYEE"            # appears in the token: <redacted:EMPLOYEE:1>
+pattern = '\bEMP-\d{5}\b'    # Python regular expression
+check = "luhn"               # optional
+```
+
+`type` takes capital letters, digits and `_`. `check` is one of `es_dni`,
+`es_nie`, `es_cif`, `iban`, `luhn`; a value that fails it is left alone.
+
+## From Python
+
+The engine has no dependencies.
+
+```python
+from ach_masker import Session, load
+
+session = Session(load(["es", "common", "/etc/acme/employees.toml"]))
+masked = session.mask("DNI 12345678Z")        # one session per request
+session.restore("su DNI <redacted:DNI:1>")
+
+restorer = session.restorer()                 # for a streamed answer
+for chunk in chunks:
+    emit(restorer.feed(chunk))
+emit(restorer.flush())
+```
+
+## With LiteLLM
+
+Install the package in the Python environment LiteLLM runs in, then declare
+the guardrail in LiteLLM's `config.yaml`:
+
+```yaml
+guardrails:
+  - guardrail_name: personal-data-mask
+    litellm_params:
+      guardrail: ach_masker.litellm_guardrail.Guardrail
+      mode: [pre_call, post_call]
+      default_on: true
+      templates: [es, common]
+```
+
+It covers `/v1/chat/completions`, `/v1/messages` and `/v1/responses`, whole and
+streamed:
+
+- **To the model:** the system prompt, message text, tool results and the tool
+  calls already in the conversation are masked.
+- **From the model:** text and tool inputs are restored, so a tool the client
+  runs gets the real values.
+- **Thinking blocks and reasoning items** are never rewritten, because the
+  model signs them. Thinking text shows tokens, not values.
+
+Tested against LiteLLM 1.113.4 with a fake model (`tests/test_litellm.py`).
+
+## Limits
+
+- A conversation the provider stores (`previous_response_id` on the Responses
+  API) is not supported: each request numbers its tokens from 1, so a token of
+  an earlier turn can be restored to another value.
+- A value the model writes on its own goes to the client as it is; it is masked
+  from the next request on.
+- A token the model alters (another case, a space inside) is not restored.
+- A text that already contains `<redacted:TYPE:N>` literally can be restored to
+  a value of the request that got the same token.
+
+## Develop
+
+```bash
+uv sync
+uv run pytest
+```
 
 ## License
 

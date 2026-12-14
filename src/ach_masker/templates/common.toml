@@ -1,0 +1,16 @@
+# Not tied to a country
+
+[[detector]]
+type = "EMAIL"
+pattern = '\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b'
+
+[[detector]]
+type = "IBAN"
+pattern = '\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b'
+check = "iban"
+
+# Visa, Mastercard and American Express prefixes.
+[[detector]]
+type = "CREDIT_CARD"
+pattern = '\b(?:(?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2})(?:[ -]?\d{4}){3}|3[47]\d{2}[ -]?\d{6}[ -]?\d{5})\b'
+check = "luhn"

@@ -1,0 +1,18 @@
+[project]
+name = "ach-masker"
+version = "0.1.0"
+description = "Reversible masking of personal data for AI gateways"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "litellm[proxy]"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
