@@ -31,7 +31,14 @@ def _es_cif(value: str) -> bool:
     digits = [int(c) for c in v[1:8]]
     total = sum(digits[1::2]) + sum(sum(divmod(2 * d, 10)) for d in digits[0::2])
     control = (10 - total % 10) % 10
-    return v[8] in (str(control), "JABCDEFGHI"[control])
+    digit, letter = str(control), "JABCDEFGHI"[control]
+    # The entity type fixes the kind of control character; a non-resident (00) takes either.
+    if v[1:3] != "00":
+        if v[0] in "ABEH":
+            return v[8] == digit
+        if v[0] in "PQRSW":
+            return v[8] == letter
+    return v[8] in (digit, letter)
 
 
 def _iban(value: str) -> bool:
