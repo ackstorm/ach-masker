@@ -224,8 +224,31 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def proxy(tmp_path_factory):
+ONE_ENTRY = """
+  - guardrail_name: personal-data-mask
+    litellm_params:
+      guardrail: ach_masker.litellm_guardrail.Guardrail
+      mode: [pre_call, post_call]
+      default_on: true
+      templates: [es, common]
+"""
+ONE_MODE_PER_ENTRY = """
+  - guardrail_name: personal-data-mask
+    litellm_params:
+      guardrail: ach_masker.litellm_guardrail.Guardrail
+      mode: pre_call
+      default_on: true
+      templates: [es, common]
+  - guardrail_name: personal-data-restore
+    litellm_params:
+      guardrail: ach_masker.litellm_guardrail.Guardrail
+      mode: post_call
+      default_on: true
+"""
+
+
+@pytest.fixture(scope="module", params=[ONE_ENTRY, ONE_MODE_PER_ENTRY], ids=["one-entry", "one-mode-per-entry"])
+def proxy(request, tmp_path_factory):
     model = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     upstream = f"http://127.0.0.1:{model.server_port}"
@@ -237,14 +260,7 @@ model_list:
     litellm_params: {{model: anthropic/claude-fake, api_key: fake, api_base: {upstream}}}
   - model_name: gpt-fake
     litellm_params: {{model: openai/gpt-fake, api_key: fake, api_base: {upstream}/v1}}
-guardrails:
-  - guardrail_name: personal-data-mask
-    litellm_params:
-      guardrail: ach_masker.litellm_guardrail.Guardrail
-      mode: [pre_call, post_call]
-      default_on: true
-      templates: [es, common]
-"""
+guardrails:{request.param}"""
     )
     port = free_port()
     log = config.with_name("litellm.log").open("w")
@@ -374,7 +390,7 @@ def test_anthropic_stream_restores_whatever_way_the_bytes_are_cut():
 def test_hooks_leave_thinking_alone_and_forget_the_request():
     import asyncio
 
-    from ach_masker.litellm_guardrail import Guardrail
+    from ach_masker.litellm_guardrail import _SESSIONS, Guardrail
 
     guardrail = Guardrail(templates=["es", "common"], guardrail_name="mask", event_hook="pre_call")
     thinking = {"type": "thinking", "thinking": f"el DNI {DNI}", "signature": "sig"}
@@ -399,4 +415,12 @@ def test_hooks_leave_thinking_alone_and_forget_the_request():
     assert assistant["content"] == [thinking, {"type": "text", "text": "DNI <redacted:DNI:1>"}]
     assert user["content"][0]["content"] == "<redacted:EMAIL:1>"
     assert DNI.encode() in chunk
-    assert guardrail._sessions == {}
+    assert _SESSIONS == {}
+
+
+def test_an_entry_that_masks_needs_templates():
+    from ach_masker.litellm_guardrail import Guardrail
+
+    with pytest.raises(ValueError):
+        Guardrail(guardrail_name="mask", event_hook=["pre_call", "post_call"])
+    Guardrail(guardrail_name="restore", event_hook="post_call")

@@ -8,6 +8,9 @@
           default_on: true
           templates: [es, common]
 
+Or as two entries with one mode each, `pre_call` with the templates and `post_call`
+without: every entry in a LiteLLM process shares the tokens of a request.
+
 Thinking blocks are signed by the model, so they pass untouched in both directions.
 """
 
@@ -22,6 +25,7 @@ from .templates import load
 
 _DELTA_FIELDS = {"text_delta": "text", "input_json_delta": "partial_json"}
 _TEXT_PARTS = {"input_text", "output_text", "text"}
+_SESSIONS: dict[str, Session] = {}
 
 
 def _json_escaped(value: str) -> str:
@@ -175,10 +179,12 @@ def _restore_openai_chunk(
 
 
 class Guardrail(CustomGuardrail):
-    def __init__(self, templates: list[str], **kwargs) -> None:
+    def __init__(self, templates: list[str] = (), **kwargs) -> None:
+        modes = kwargs.get("event_hook") or []
+        if "pre_call" in ([modes] if isinstance(modes, str) else modes) and not templates:
+            raise ValueError("ach-masker: an entry with mode pre_call needs `templates`")
         super().__init__(**kwargs)
         self._detectors = load(templates)
-        self._sessions: dict[str, Session] = {}
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         session = Session(self._detectors)
@@ -197,14 +203,14 @@ class Guardrail(CustomGuardrail):
             for item in items if isinstance(items, list) else []:
                 _rewrite_item(item, session.mask, session.mask)
         if session.originals:
-            self._sessions[data["litellm_call_id"]] = session
+            _SESSIONS[data["litellm_call_id"]] = session
         return data
 
     async def async_post_call_failure_hook(self, request_data, *args, **kwargs):
-        self._sessions.pop(request_data.get("litellm_call_id"), None)
+        _SESSIONS.pop(request_data.get("litellm_call_id"), None)
 
     async def async_post_call_success_hook(self, data, user_api_key_dict, response):
-        session = self._sessions.pop(data.get("litellm_call_id"), None)
+        session = _SESSIONS.pop(data.get("litellm_call_id"), None)
         if session is None:
             return response
         if isinstance(response, ModelResponse):
@@ -227,7 +233,7 @@ class Guardrail(CustomGuardrail):
     async def async_post_call_streaming_iterator_hook(
         self, user_api_key_dict, response, request_data
     ):
-        session = self._sessions.pop(request_data.get("litellm_call_id"), None)
+        session = _SESSIONS.pop(request_data.get("litellm_call_id"), None)
         if session is None:
             async for chunk in response:
                 yield chunk

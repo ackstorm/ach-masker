@@ -79,6 +79,27 @@ guardrails:
       templates: [es, common]
 ```
 
+The same guardrail also works as two entries with one mode each, which is what
+LiteLLM's compliance checks expect of a masking guardrail:
+
+```yaml
+guardrails:
+  - guardrail_name: personal-data-mask
+    litellm_params:
+      guardrail: ach_masker.litellm_guardrail.Guardrail
+      mode: pre_call
+      default_on: true
+      templates: [es, common]
+  - guardrail_name: personal-data-restore
+    litellm_params:
+      guardrail: ach_masker.litellm_guardrail.Guardrail
+      mode: post_call
+      default_on: true
+```
+
+LiteLLM starts without a guardrail whose configuration it refuses, and only
+logs it. After a change, check the startup log for `Skipping guardrail`.
+
 It covers `/v1/chat/completions`, `/v1/messages` and `/v1/responses`, whole and
 streamed:
 
