@@ -19,6 +19,8 @@ The person reads     Estimada ana@example.com, su DNI 12345678Z ...
 - **Detection** is a regular expression plus, where the value has one, its
   checksum. There is no language model: names and postal addresses are not
   detected.
+- **Only what is certain is masked:** a value that passes its checksum, or a
+  format nothing else has. A number that could be anything is left alone.
 - **Tokens** are numbered in order of appearance, and a value keeps its token
   everywhere in a request. Sending the same conversation with one more turn
   gives the same tokens for the earlier turns, so a prompt cache still hits.
@@ -32,7 +34,7 @@ A template is a TOML file of detectors. Two ship with the package:
 
 | Template | Detects |
 |----------|---------|
-| `es` | `DNI`, `NIE`, `CIF` (each with its control character), `PHONE` (Spanish numbers, with or without `+34`) |
+| `es` | `DNI`, `NIE`, `CIF` (each with its control character), `PHONE` (Spanish numbers written with `+34` or `0034`) |
 | `common` | `EMAIL`, `IBAN` (any country, mod 97), `CREDIT_CARD` (Visa, Mastercard, American Express; Luhn) |
 
 Write your own the same way and pass its path, which must end in `.toml`:

@@ -15,7 +15,7 @@ type = "CIF"
 pattern = '\b[ABCDEFGHJNPQRSUVWabcdefghjnpqrsuvw]-?\d{7}-?[0-9A-Ja-j]\b'
 check = "es_cif"
 
-# Nine digits starting 6-9, with or without the +34 / 0034 prefix.
+# Only with the +34 / 0034 prefix: nine bare digits could be anything.
 [[detector]]
 type = "PHONE"
-pattern = '(?<![\w+.-])(?:(?:\+|00)34[ -]?)?[6-9](?:[ -]?\d){8}(?![\w-])'
+pattern = '(?<![\w+])(?:\+|00)34[ -]?[6-9](?:[ -]?\d){8}(?![\w-])'
