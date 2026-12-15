@@ -68,8 +68,9 @@ emit(restorer.flush())
 
 ## With LiteLLM
 
-Install the package in the Python environment LiteLLM runs in, then declare
-the guardrail in LiteLLM's `config.yaml`:
+Install the package in the Python environment LiteLLM runs in, or put the
+`ach_masker` folder in a directory listed in `PYTHONPATH`, then declare the
+guardrail in LiteLLM's `config.yaml`:
 
 ```yaml
 guardrails:

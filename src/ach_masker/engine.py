@@ -90,3 +90,8 @@ class Restorer:
     def flush(self) -> str:
         held, self._held = self._held, ""
         return held
+
+
+# Requests in flight, by request id. Here and not in an adapter: a host may run an
+# adapter's module more than once, and each run must see the same requests.
+SESSIONS: dict[str, Session] = {}
