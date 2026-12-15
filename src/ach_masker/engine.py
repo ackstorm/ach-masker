@@ -6,6 +6,14 @@ from dataclasses import dataclass
 
 TOKEN = re.compile(r"<[A-Z0-9_]+_\d+>")
 
+NOTE = (
+    "Texts such as {token} in this conversation stand for real personal data that is kept "
+    "from you. The system puts the real value back wherever you write the token: in answers, "
+    "files and commands. Write each token exactly as it is, as if it were the value. The "
+    "reader sees the values and not the tokens, so do not remark on them or ask for the "
+    "real value."
+)
+
 
 @dataclass(frozen=True)
 class Detector:
@@ -57,6 +65,10 @@ class Session:
             self._tokens[value] = token
             self.originals[token] = value
         return self._tokens[value]
+
+    def note(self) -> str:
+        """What the model has to be told about the tokens, with the first one as the example."""
+        return NOTE.format(token=next(iter(self.originals)))
 
     def restore(self, text: str, escape: Callable[[str], str] = str) -> str:
         """Put the values back. `escape` adapts a value to where it lands (a JSON string, say)."""

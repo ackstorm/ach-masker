@@ -120,6 +120,12 @@ streamed:
 
 - **To the model:** the system prompt, message text, tool results and the tool
   calls already in the conversation are masked.
+- **The model is told:** a request with something masked gets a note at the end
+  of its system prompt (`system`, the first system message or `instructions`).
+  It says that the tokens stand for real values and are put back wherever the
+  model writes them, so it uses them as they are and does not remark on them.
+  The note names the first token of the conversation, so it stays the same on
+  every later request.
 - **From the model:** text and tool inputs are restored, so a tool the client
   runs gets the real values.
 - **Thinking blocks and reasoning items** are never rewritten, because the
@@ -137,6 +143,9 @@ Tested against LiteLLM 1.113.4 with a fake model (`tests/test_litellm.py`).
 - A value the model writes on its own goes to the client as it is; it is masked
   from the next request on.
 - A token the model alters (another case, a space inside) is not restored.
+- The model never has the characters of a masked value. Asked to spell it,
+  count its digits or check it, it returns the value whole or works on the
+  token.
 - A text that already contains `<TYPE_N>` literally can be restored to
   a value of the request that got the same token.
 

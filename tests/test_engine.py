@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ach_masker import Session, load
+from ach_masker.engine import TOKEN
 
 LETTER = "Redacta la carta para el DNI 12345678Z, cuenta ES91 2100 0418 4502 0005 1332."
 MASKED = "Redacta la carta para el DNI <DNI_1>, cuenta <IBAN_1>."
@@ -127,3 +128,9 @@ def test_bad_user_template_is_refused(tmp_path, body):
     template.write_text(body)
     with pytest.raises(ValueError):
         load([str(template)])
+
+
+def test_the_note_for_the_model_gives_the_first_token_as_its_example():
+    s = session()
+    masked = s.mask(LETTER)
+    assert TOKEN.findall(s.note()) == TOKEN.findall(masked)[:1]

@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 import ach_masker
+from ach_masker import Session, load
 from ach_masker.engine import SESSIONS, TOKEN
 
 DNI, IBAN, EMAIL = "12345678Z", "ES91 2100 0418 4502 0005 1332", "ana@example.com"
@@ -390,6 +391,16 @@ def test_model_gets_tokens_and_client_gets_values(proxy, route, stream):
         assert value not in sent
     assert set(TOKEN.findall(sent)) == {"<EMAIL_1>", "<DNI_1>", "<IBAN_1>"}
 
+    body = json.loads(sent)
+    if route == "/v1/messages":
+        system = body["system"]
+    elif route == "/v1/responses":
+        system = body["instructions"]
+    else:
+        system = body["messages"][0]["content"]
+    session = Session(load(["es", "common"]))
+    assert system == session.mask(SYSTEM) + "\n\n" + session.note()
+
     expected = f"Carta para {DNI}, {EMAIL}, {IBAN}. Fin"
     assert text == expected
     assert json.loads(tool) == {"path": "carta.txt", "content": expected}
@@ -448,6 +459,38 @@ def test_hooks_leave_thinking_alone_and_forget_the_request():
     assert SESSIONS == {}
 
 
+def test_the_model_is_told_about_the_tokens_only_when_there_are_some():
+    import asyncio
+
+    from ach_masker.litellm_guardrail import Guardrail
+
+    guardrail = Guardrail(templates=["es"], guardrail_name="mask", event_hook="pre_call")
+    turn = {"role": "user", "content": f"DNI {DNI}"}
+    part = {"type": "text", "text": "Eres un gestor."}
+
+    def sent(call_type: str, **data) -> tuple[dict, str]:
+        data["litellm_call_id"] = "call-1"
+        asyncio.run(guardrail.async_pre_call_hook(None, None, data, call_type))
+        session = SESSIONS.pop("call-1", None)
+        return data, session.note() if session else ""
+
+    data, note = sent("anthropic_messages", messages=[dict(turn)])
+    assert data["system"] == note
+    data, note = sent("anthropic_messages", system=[part], messages=[dict(turn)])
+    assert data["system"] == [part, {"type": "text", "text": note}]
+    data, note = sent("acompletion", messages=[dict(turn)])
+    assert data["messages"][0] == {"role": "system", "content": note}
+    data, note = sent("acompletion", messages=[{"role": "developer", "content": [part]}, dict(turn)])
+    assert data["messages"][0]["content"] == [part, {"type": "text", "text": note}]
+    data, note = sent("aresponses", input=turn["content"])
+    assert data["instructions"] == note
+
+    plain = [{"role": "user", "content": "hola"}]
+    assert sent("acompletion", messages=list(plain))[0]["messages"] == plain
+    assert "system" not in sent("anthropic_messages", messages=list(plain))[0]
+    assert "instructions" not in sent("aresponses", input="hola")[0]
+
+
 def test_an_entry_that_masks_needs_templates():
     from ach_masker.litellm_guardrail import Guardrail
 
@@ -470,7 +513,7 @@ def test_teams_limits_masking_to_the_callers_listed():
     def masked(team: str | None) -> str:
         data = {"litellm_call_id": f"call-{team}", "messages": [{"role": "user", "content": f"DNI {DNI}"}]}
         asyncio.run(guardrail.async_pre_call_hook(UserAPIKeyAuth(team_id=team), None, data, "acompletion"))
-        return data["messages"][0]["content"]
+        return data["messages"][-1]["content"]
 
     assert masked("ach-user-ana@example.com") == f"DNI {DNI}"
     assert masked(None) == f"DNI {DNI}"
