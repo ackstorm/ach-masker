@@ -14,6 +14,9 @@ those LiteLLM team ids; without it, every caller is masked.
 Or as two entries with one mode each, `pre_call` with the templates and `post_call`
 without: every entry in a LiteLLM process shares the tokens of a request.
 
+A request with something masked gets a note at the end of its system prompt that
+tells the model what the tokens are.
+
 Thinking blocks are signed by the model, so they pass untouched in both directions.
 """
 
@@ -30,6 +33,7 @@ from .templates import load
 
 _DELTA_FIELDS = {"text_delta": "text", "input_json_delta": "partial_json"}
 _TEXT_PARTS = {"input_text", "output_text", "text"}
+_RESPONSES = ("responses", "aresponses")
 
 
 def _json_escaped(value: str) -> str:
@@ -65,6 +69,26 @@ def _content(node, rewrite: Callable[[str], str]):
         if kind == "tool_use":
             return {**node, "input": _deep(node.get("input"), rewrite)}
     return node
+
+
+def _with_note(prompt, note: str):
+    """A system prompt, a string or a list of text parts, with the note at its end."""
+    if isinstance(prompt, list):
+        return [*prompt, {"type": "text", "text": note}]
+    return f"{prompt}\n\n{note}" if prompt else note
+
+
+def _tell_model(data: dict, call_type: str, note: str) -> None:
+    """Ends the system prompt with the note, in the field the route keeps it in."""
+    messages = data.get("messages") or []
+    if call_type in _RESPONSES:
+        data["instructions"] = _with_note(data.get("instructions"), note)
+    elif call_type == "anthropic_messages":
+        data["system"] = _with_note(data.get("system"), note)
+    elif messages and messages[0].get("role") in ("system", "developer"):
+        messages[0]["content"] = _with_note(messages[0].get("content"), note)
+    else:
+        data["messages"] = [{"role": "system", "content": note}, *messages]
 
 
 def _get(node, key: str):
@@ -204,7 +228,7 @@ class Guardrail(CustomGuardrail):
             for call in message.get("tool_calls") or []:
                 # ponytail: masks the JSON text as it is; parse it if a value ever needs escapes.
                 call["function"]["arguments"] = session.mask(call["function"]["arguments"])
-        if call_type in ("responses", "aresponses"):
+        if call_type in _RESPONSES:
             _rewrite(data, "instructions", session.mask)
             _rewrite(data, "input", session.mask)
             items = data.get("input")
@@ -212,6 +236,7 @@ class Guardrail(CustomGuardrail):
                 _rewrite_item(item, session.mask, session.mask)
         if session.originals:
             SESSIONS[data["litellm_call_id"]] = session
+            _tell_model(data, call_type, session.note())
         end = time.time()
         # What LiteLLM logs of this run: how many values of each type, never the values.
         self.add_standard_logging_guardrail_information_to_request_data(
