@@ -13,7 +13,7 @@ _DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
 
 
 def _compact(value: str) -> str:
-    return re.sub(r"[\s-]", "", value).upper()
+    return re.sub(r"[\s.-]", "", value).upper()
 
 
 def _es_dni(value: str) -> bool:
@@ -24,6 +24,10 @@ def _es_dni(value: str) -> bool:
 def _es_nie(value: str) -> bool:
     v = _compact(value)
     return _es_dni(str("XYZ".index(v[0])) + v[1:])
+
+
+def _es_nif_klm(value: str) -> bool:
+    return _es_dni(_compact(value)[1:])
 
 
 def _es_cif(value: str) -> bool:
@@ -55,6 +59,7 @@ def _luhn(value: str) -> bool:
 CHECKS: dict[str, Callable[[str], bool]] = {
     "es_dni": _es_dni,
     "es_nie": _es_nie,
+    "es_nif_klm": _es_nif_klm,
     "es_cif": _es_cif,
     "iban": _iban,
     "luhn": _luhn,
