@@ -23,17 +23,15 @@ def test_mask_then_restore_gives_the_original_back():
 
 def test_same_value_keeps_its_token_across_texts():
     s = session()
-    s.mask("ana@example.com y 12345678Z")
-    assert s.mask("otra vez 12345678Z y luis@example.com") == (
-        "otra vez <DNI_1> y <EMAIL_2>"
-    )
+    s.mask("+34 612 345 678 y 12345678Z")
+    assert s.mask("otra vez 12345678Z y +34 699 111 222") == "otra vez <DNI_1> y <PHONE_2>"
 
 
 def test_tokens_do_not_depend_on_a_later_turn():
-    turn1 = ["hola ana@example.com", "tu DNI es 12345678Z"]
+    turn1 = ["hola +34 612 345 678", "tu DNI es 12345678Z"]
     first, second = session(), session()
     masked1 = [first.mask(t) for t in turn1]
-    masked2 = [second.mask(t) for t in [*turn1, "y luis@example.com"]]
+    masked2 = [second.mask(t) for t in [*turn1, "y +34 699 111 222"]]
     assert masked2[:2] == masked1
 
 
@@ -49,6 +47,10 @@ def test_tokens_do_not_depend_on_a_later_turn():
         "CIF Q28260008",  # a body of type Q takes a letter
         "tel 612 345 678",  # no country prefix: any nine digits would match
         "pedido 612345678",
+        "factura 12345670 y la siguiente",  # a number and the word `y`, not a DNI with a space
+        "NIF K1234567A",  # wrong control letter
+        "tarjeta 6011 1111 1111 1118",
+        "correo ana@example.com",  # the EMAIL detector is off
     ],
 )
 def test_value_failing_its_check_is_left_alone(text):
@@ -69,6 +71,18 @@ def test_value_failing_its_check_is_left_alone(text):
         ("IBAN ES9121000418450200051332 BIC CAIXESBB", "IBAN <IBAN_1> BIC CAIXESBB"),
         ("IBAN ES91 2100 0418 4502 0005 1332 BIC CAIXESBB", "IBAN <IBAN_1> BIC CAIXESBB"),
         ("IBAN DE89 3704 0044 0532 0130 00 ok", "IBAN <IBAN_1> ok"),
+        ("DNI 12.345.678-Z", "DNI <DNI_1>"),
+        ("DNI 12345678 Z", "DNI <DNI_1>"),
+        ("NIF ES12345678Z", "NIF ES<DNI_1>"),
+        ("NIF ESX1234567L", "NIF ES<NIE_1>"),
+        ("NIF ESA58818501", "NIF ES<CIF_1>"),
+        ("NIF K1234567L y ESM-1234567-L", "NIF <NIF_1> y ES<NIF_2>"),
+        ("tel (+34) 612345678", "tel <PHONE_1>"),
+        ("tel (0034) 612 345 678.", "tel <PHONE_1>."),
+        ("Discover 6011111111111117", "Discover <CREDIT_CARD_1>"),
+        ("UnionPay 6200 0000 0000 0005", "UnionPay <CREDIT_CARD_1>"),
+        ("JCB 3530111333300000", "JCB <CREDIT_CARD_1>"),
+        ("Diners 3056 930902 5904", "Diners <CREDIT_CARD_1>"),
     ],
 )
 def test_shipped_detectors(text, masked):

@@ -3,15 +3,15 @@
 Reversible masking of personal data for AI gateways.
 
 Before a request reaches a model, ach-masker replaces values such as a national
-ID number, an IBAN, a phone number or an email address with a token. When the
+ID number, an IBAN, a card number or a phone number with a token. When the
 answer comes back, it puts the original values in place of the tokens, so the
 model never receives them and the person still reads them.
 
 ```
-The person writes    Redacta la carta para ana@example.com, DNI 12345678Z.
-The model receives   Redacta la carta para <EMAIL_1>, DNI <DNI_1>.
-The model answers    Estimada <EMAIL_1>, su DNI <DNI_1> ...
-The person reads     Estimada ana@example.com, su DNI 12345678Z ...
+The person writes    Envía el contrato al +34 612 345 678, DNI 12345678Z.
+The model receives   Envía el contrato al <PHONE_1>, DNI <DNI_1>.
+The model answers    Enviado al <PHONE_1>, a nombre del DNI <DNI_1> ...
+The person reads     Enviado al +34 612 345 678, a nombre del DNI 12345678Z ...
 ```
 
 ## How it works
@@ -34,8 +34,12 @@ A template is a TOML file of detectors. Two ship with the package:
 
 | Template | Detects |
 |----------|---------|
-| `es` | `DNI`, `NIE`, `CIF` (each with its control character), `PHONE` (Spanish numbers written with `+34` or `0034`) |
-| `common` | `EMAIL`, `IBAN` (any country, mod 97), `CREDIT_CARD` (Visa, Mastercard, American Express; Luhn) |
+| `es` | `DNI`, `NIE`, `NIF` (the K, L and M ones), `CIF` (each with its control character, also after the `ES` of a VAT number), `PHONE` (Spanish numbers written with `+34` or `0034`) |
+| `common` | `IBAN` (any country, mod 97), `CREDIT_CARD` (Visa, Mastercard, American Express, Discover, Diners Club, JCB, UnionPay; Luhn) |
+
+Email addresses are not masked: agent clients such as Claude Code put the user's
+own address in every conversation. `common.toml` keeps the `EMAIL` detector
+commented out; copy it into a template of your own to mask them.
 
 Write your own the same way and pass its path, which must end in `.toml`:
 
@@ -47,7 +51,7 @@ check = "luhn"               # optional
 ```
 
 `type` takes capital letters, digits and `_`. `check` is one of `es_dni`,
-`es_nie`, `es_cif`, `iban`, `luhn`; a value that fails it is left alone.
+`es_nie`, `es_nif_klm`, `es_cif`, `iban`, `luhn`; a value that fails it is left alone.
 
 ## From Python
 
@@ -110,7 +114,7 @@ masks. Without `teams`, every caller is masked.
 
 Every run is reported to LiteLLM's logs under the name of the entry that masks:
 that it ran, how long it took, and how many values of each type it masked
-(`{"DNI": 1, "EMAIL": 2}`), never the values.
+(`{"DNI": 1, "IBAN": 2}`), never the values.
 
 LiteLLM starts without a guardrail whose configuration it refuses, and only
 logs it. After a change, check the startup log for `Skipping guardrail`.

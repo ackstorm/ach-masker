@@ -1,21 +1,28 @@
-# Spain
+# Spain. An id is also taken right after the `ES` of a VAT number.
 
+# After a space the letter is a capital: `12345670 y` is a number and the word `y`.
 [[detector]]
 type = "DNI"
-pattern = '\b\d{8}-?[A-Za-z]\b'
+pattern = '(?:\b|(?<=\b[Ee][Ss]))\d{2}\.?\d{3}\.?\d{3}(?:-?[A-Za-z]| [A-Z])\b'
 check = "es_dni"
 
 [[detector]]
 type = "NIE"
-pattern = '\b[XYZxyz]-?\d{7}-?[A-Za-z]\b'
+pattern = '(?:\b|(?<=\b[Ee][Ss]))[XYZxyz]-?\d{7}-?[A-Za-z]\b'
 check = "es_nie"
+
+# Of a person with neither DNI nor NIE: K, L or M.
+[[detector]]
+type = "NIF"
+pattern = '(?:\b|(?<=\b[Ee][Ss]))[KLMklm]-?\d{7}-?[A-Za-z]\b'
+check = "es_nif_klm"
 
 [[detector]]
 type = "CIF"
-pattern = '\b[ABCDEFGHJNPQRSUVWabcdefghjnpqrsuvw]-?\d{7}-?[0-9A-Ja-j]\b'
+pattern = '(?:\b|(?<=\b[Ee][Ss]))[ABCDEFGHJNPQRSUVWabcdefghjnpqrsuvw]-?\d{7}-?[0-9A-Ja-j]\b'
 check = "es_cif"
 
-# Only with the +34 / 0034 prefix: nine bare digits could be anything.
+# Only with the +34 / 0034 prefix, bare or in parentheses: nine bare digits could be anything.
 [[detector]]
 type = "PHONE"
-pattern = '(?<![\w+])(?:\+|00)34[ -]?[6-9](?:[ -]?\d){8}(?![\w-])'
+pattern = '(?<![\w+])(?:\((?:\+|00)34\)|(?:\+|00)34)[ -]?[6-9](?:[ -]?\d){8}(?![\w-])'

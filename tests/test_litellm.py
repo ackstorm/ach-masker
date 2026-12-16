@@ -17,9 +17,9 @@ import pytest
 import ach_masker
 from ach_masker.engine import SESSIONS, TOKEN
 
-DNI, IBAN, EMAIL = "12345678Z", "ES91 2100 0418 4502 0005 1332", "ana@example.com"
-PROMPT = f"Redacta la carta para {EMAIL}, DNI {DNI}, cuenta {IBAN}."
-SYSTEM = f"Firma siempre como {EMAIL}."
+DNI, IBAN, PHONE = "12345678Z", "ES91 2100 0418 4502 0005 1332", "+34 612 345 678"
+PROMPT = f"Redacta la carta para {PHONE}, DNI {DNI}, cuenta {IBAN}."
+SYSTEM = f"Firma siempre como {PHONE}."
 RECEIVED: list[str] = []
 KEY = "sk-test"  # a fixture value: the proxy only talks to the fake model
 
@@ -395,12 +395,12 @@ def test_model_gets_tokens_and_client_gets_values(proxy, route, stream):
     assert system == SYSTEM
 
     sent = json.dumps(body)
-    for value in (DNI, IBAN, EMAIL):
+    for value in (DNI, IBAN, PHONE):
         assert value not in sent
-    assert set(TOKEN.findall(sent)) == {"<EMAIL_1>", "<DNI_1>", "<IBAN_1>"}
+    assert set(TOKEN.findall(sent)) == {"<PHONE_1>", "<DNI_1>", "<IBAN_1>"}
     assert sent.count("stand for real personal data") == 1
 
-    expected = f"Carta para {DNI}, {EMAIL}, {IBAN}. Fin"
+    expected = f"Carta para {DNI}, {IBAN}, {PHONE}. Fin"
     assert text == expected
     assert json.loads(tool) == {"path": "carta.txt", "content": expected}
 
@@ -411,14 +411,14 @@ def test_anthropic_stream_restores_whatever_way_the_bytes_are_cut():
 
     session = Session(load(["es", "common"]))
     session.mask(PROMPT)
-    text = "Carta para <DNI_1> y <EMAIL_1>. Fin <IBA"
+    text = "Carta para <DNI_1> y <PHONE_1>. Fin <IBA"
     raw = "".join(FakeModel.anthropic_events(text, {"content": text})).encode()
 
     def read(stream_bytes: bytes) -> tuple[str, str]:
         deltas = [json.loads(line[6:]).get("delta", {}) for line in stream_bytes.decode().splitlines() if line.startswith("data: {")]
         return "".join(d.get("text", "") for d in deltas), "".join(d.get("partial_json", "") for d in deltas)
 
-    restored = f"Carta para {DNI} y {EMAIL}. Fin <IBA"
+    restored = f"Carta para {DNI} y {PHONE}. Fin <IBA"
     for size in (1, 7, 64, len(raw)):
         stream = _AnthropicStream(session)
         out = b"".join(stream.feed(raw[i : i + size]) for i in range(0, len(raw), size)) + stream.end()
@@ -438,7 +438,7 @@ def test_hooks_leave_thinking_alone_and_forget_the_request():
         "litellm_call_id": "call-1",
         "messages": [
             {"role": "assistant", "content": [thinking, {"type": "text", "text": f"DNI {DNI}"}]},
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": EMAIL}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": PHONE}]},
         ],
     }
 
@@ -453,7 +453,7 @@ def test_hooks_leave_thinking_alone_and_forget_the_request():
     (chunk,) = asyncio.run(run())
     assistant, user = data["messages"]
     assert assistant["content"] == [thinking, {"type": "text", "text": "DNI <DNI_1>"}]
-    assert user["content"][0]["content"] == "<EMAIL_1>"
+    assert user["content"][0]["content"] == "<PHONE_1>"
     assert DNI.encode() in chunk
     assert SESSIONS == {}
 
@@ -482,8 +482,8 @@ def assistant(content, **fields) -> dict:
     return {"role": "assistant", "content": content, **fields}
 
 
-CHAT_CALL = {"id": "t1", "type": "function", "function": {"name": "send", "arguments": json.dumps({"to": EMAIL})}}
-TOOL_USE = {"type": "tool_use", "id": "t1", "name": "send", "input": {"to": EMAIL}}
+CHAT_CALL = {"id": "t1", "type": "function", "function": {"name": "send", "arguments": json.dumps({"to": PHONE})}}
+TOOL_USE = {"type": "tool_use", "id": "t1", "name": "send", "input": {"to": PHONE}}
 TOOL_RESULT = {"type": "tool_result", "tool_use_id": "t1", "content": "sent"}
 MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), user("Gracias")]
 
@@ -491,14 +491,14 @@ MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), u
 @pytest.mark.parametrize(
     ("conversation", "told_in"),
     [
-        (anthropic(user("hola"), *MORE, system=EMAIL), 2),
-        (anthropic(user("hola"), *MORE, system=[{"type": "text", "text": EMAIL}]), 2),
-        (anthropic(user("hola"), assistant("Hola"), user(EMAIL), *MORE, system="Gestor"), 2),
+        (anthropic(user("hola"), *MORE, system=PHONE), 2),
+        (anthropic(user("hola"), *MORE, system=[{"type": "text", "text": PHONE}]), 2),
+        (anthropic(user("hola"), assistant("Hola"), user(PHONE), *MORE, system="Gestor"), 2),
         (anthropic(user("hola"), assistant([TOOL_USE]), user([TOOL_RESULT]), *MORE), 2),
-        (anthropic(user("hola"), assistant(EMAIL), user("Usalo"), *MORE), 2),
-        (chat({"role": "system", "content": EMAIL}, user("hola"), *MORE), 3),
-        (chat(user("hola"), {"role": "developer", "content": EMAIL}, *MORE), 3),
-        (chat({"role": "system", "content": "Gestor"}, user(EMAIL), *MORE), 1),
+        (anthropic(user("hola"), assistant(PHONE), user("Usalo"), *MORE), 2),
+        (chat({"role": "system", "content": PHONE}, user("hola"), *MORE), 3),
+        (chat(user("hola"), {"role": "developer", "content": PHONE}, *MORE), 3),
+        (chat({"role": "system", "content": "Gestor"}, user(PHONE), *MORE), 1),
         (
             chat(
                 user("hola"),
@@ -508,13 +508,13 @@ MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), u
             ),
             2,
         ),
-        (responses(user("hola"), *MORE, instructions=EMAIL), 2),
-        (responses({"role": "developer", "content": EMAIL}, user("hola"), *MORE), 3),
-        (responses(user("hola"), assistant("Hola"), user(EMAIL), *MORE, instructions="Gestor"), 2),
+        (responses(user("hola"), *MORE, instructions=PHONE), 2),
+        (responses({"role": "developer", "content": PHONE}, user("hola"), *MORE), 3),
+        (responses(user("hola"), assistant("Hola"), user(PHONE), *MORE, instructions="Gestor"), 2),
         (
             responses(
                 user("hola"),
-                call("function_call", name="send", arguments=json.dumps({"to": EMAIL})),
+                call("function_call", name="send", arguments=json.dumps({"to": PHONE})),
                 call("function_call_output", output="sent"),
                 *MORE,
             ),
@@ -524,7 +524,7 @@ MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), u
             responses(
                 user("hola"),
                 call("custom_tool_call", name="read", input="x"),
-                call("custom_tool_call_output", output=[{"type": "input_text", "text": EMAIL}]),
+                call("custom_tool_call_output", output=[{"type": "input_text", "text": PHONE}]),
                 *MORE,
             ),
             2,
@@ -577,9 +577,9 @@ def test_a_responses_input_that_is_one_string_gets_the_note_like_a_message():
 
     from ach_masker.litellm_guardrail import Guardrail
 
-    guardrail = Guardrail(templates=["common"], guardrail_name="mask", event_hook="pre_call")
-    as_string = {"litellm_call_id": "call-1", "input": EMAIL}
-    as_item = {"litellm_call_id": "call-1", "input": [user(EMAIL)]}
+    guardrail = Guardrail(templates=["es"], guardrail_name="mask", event_hook="pre_call")
+    as_string = {"litellm_call_id": "call-1", "input": PHONE}
+    as_item = {"litellm_call_id": "call-1", "input": [user(PHONE)]}
     for data in (as_string, as_item):
         asyncio.run(guardrail.async_pre_call_hook(None, None, data, "aresponses"))
         SESSIONS.pop("call-1")
