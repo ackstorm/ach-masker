@@ -14,8 +14,10 @@ those LiteLLM team ids; without it, every caller is masked.
 Or as two entries with one mode each, `pre_call` with the templates and `post_call`
 without: every entry in a LiteLLM process shares the tokens of a request.
 
-A request with something masked gets a note at the end of its system prompt that
-tells the model what the tokens are.
+The first system prompt or message with a token ends with a note that tells the model
+what the tokens are. An assistant message leaves it to the next one. What precedes a
+first token was sent in earlier requests, and changing it would invalidate the
+provider's prompt cache.
 
 Thinking blocks are signed by the model, so they pass untouched in both directions.
 """
@@ -34,6 +36,7 @@ from .templates import load
 _DELTA_FIELDS = {"text_delta": "text", "input_json_delta": "partial_json"}
 _TEXT_PARTS = {"input_text", "output_text", "text"}
 _RESPONSES = ("responses", "aresponses")
+_TOOL_OUTPUTS = ("function_call_output", "custom_tool_call_output")
 
 
 def _json_escaped(value: str) -> str:
@@ -71,24 +74,26 @@ def _content(node, rewrite: Callable[[str], str]):
     return node
 
 
-def _with_note(prompt, note: str):
-    """A system prompt, a string or a list of text parts, with the note at its end."""
-    if isinstance(prompt, list):
-        return [*prompt, {"type": "text", "text": note}]
-    return f"{prompt}\n\n{note}" if prompt else note
+def _note(session: Session) -> str:
+    # Some providers get the parts joined with nothing in between.
+    return f"\n\n{session.note()}"
 
 
-def _tell_model(data: dict, call_type: str, note: str) -> None:
-    """Ends the system prompt with the note, in the field the route keeps it in."""
-    messages = data.get("messages") or []
-    if call_type in _RESPONSES:
-        data["instructions"] = _with_note(data.get("instructions"), note)
-    elif call_type == "anthropic_messages":
-        data["system"] = _with_note(data.get("system"), note)
-    elif messages and messages[0].get("role") in ("system", "developer"):
-        messages[0]["content"] = _with_note(messages[0].get("content"), note)
-    else:
-        data["messages"] = [{"role": "system", "content": note}, *messages]
+def _with_note(content, note: str, kind: str = "text") -> list:
+    """A content, a string or a list of parts, with the note as its last part.
+
+    Always a list: a client may send the same message as a string once and as a list later.
+    """
+    if not isinstance(content, list):
+        content = [{"type": kind, "text": content}] if content else []
+    return [*content, {"type": kind, "text": note}]
+
+
+def _note_key(item) -> str | None:
+    """The field of a Responses API item that can end with the note."""
+    if _get(item, "type") in _TOOL_OUTPUTS:
+        return "output"
+    return "content" if _get(item, "role") not in (None, "assistant") else None
 
 
 def _get(node, key: str):
@@ -220,23 +225,37 @@ class Guardrail(CustomGuardrail):
             return data
         start = time.time()
         session = Session(self._detectors)
+        told = False
         if "system" in data:
             data["system"] = _content(data["system"], session.mask)
+            if session.originals:
+                data["system"] = _with_note(data["system"], _note(session))
+                told = True
         for message in data.get("messages") or []:
             if "content" in message:
                 message["content"] = _content(message["content"], session.mask)
             for call in message.get("tool_calls") or []:
                 # ponytail: masks the JSON text as it is; parse it if a value ever needs escapes.
                 call["function"]["arguments"] = session.mask(call["function"]["arguments"])
+            if session.originals and not told and message.get("role") != "assistant":
+                message["content"] = _with_note(message.get("content"), _note(session))
+                told = True
         if call_type in _RESPONSES:
             _rewrite(data, "instructions", session.mask)
+            if session.originals:
+                data["instructions"] += _note(session)
+                told = True
             _rewrite(data, "input", session.mask)
+            if isinstance(data.get("input"), str) and session.originals and not told:
+                data["input"] = [{"role": "user", "content": data["input"]}]
             items = data.get("input")
             for item in items if isinstance(items, list) else []:
                 _rewrite_item(item, session.mask, session.mask)
+                if session.originals and not told and (key := _note_key(item)):
+                    _set(item, key, _with_note(_get(item, key), _note(session), "input_text"))
+                    told = True
         if session.originals:
             SESSIONS[data["litellm_call_id"]] = session
-            _tell_model(data, call_type, session.note())
         end = time.time()
         # What LiteLLM logs of this run: how many values of each type, never the values.
         self.add_standard_logging_guardrail_information_to_request_data(
