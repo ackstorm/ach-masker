@@ -11,6 +11,10 @@
 `teams` on the entry that masks limits it to callers whose key belongs to one of
 those LiteLLM team ids; without it, every caller is masked.
 
+`exclude_models` on the same entry lists the models whose requests pass as they are,
+as names or patterns (`agent.*`). It is for an agent published as a model: the agent
+needs the values for its tools, and its own model calls are masked.
+
 Or as two entries with one mode each, `pre_call` with the templates and `post_call`
 without: every entry in a LiteLLM process shares the tokens of a request.
 
@@ -26,6 +30,7 @@ Thinking blocks are signed by the model, so they pass untouched in both directio
 
 import json
 import time
+from fnmatch import fnmatchcase
 from collections.abc import Callable
 
 from litellm.integrations.custom_guardrail import CustomGuardrail
@@ -215,16 +220,25 @@ def _restore_openai_chunk(
 
 
 class Guardrail(CustomGuardrail):
-    def __init__(self, templates: list[str] = (), teams: list[str] = (), **kwargs) -> None:
+    def __init__(
+        self,
+        templates: list[str] = (),
+        teams: list[str] = (),
+        exclude_models: list[str] = (),
+        **kwargs,
+    ) -> None:
         modes = kwargs.get("event_hook") or []
         if "pre_call" in ([modes] if isinstance(modes, str) else modes) and not templates:
             raise ValueError("ach-masker: an entry with mode pre_call needs `templates`")
         super().__init__(**kwargs)
         self._detectors = load(templates)
         self._teams = frozenset(teams)
+        self._exclude_models = tuple(exclude_models)
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         if self._teams and user_api_key_dict.team_id not in self._teams:
+            return data
+        if any(fnmatchcase(str(data.get("model")), pattern) for pattern in self._exclude_models):
             return data
         start = time.time()
         session = Session(self._detectors)

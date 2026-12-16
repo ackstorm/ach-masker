@@ -599,3 +599,23 @@ def test_a_request_with_nothing_masked_goes_as_it_came(call_type):
     asyncio.run(guardrail.async_pre_call_hook(None, None, data, call_type))
     assert data[turns] == [user("hola")]
     assert not {"system", "instructions"} & data.keys()
+
+
+def test_requests_to_an_excluded_model_go_as_they_came():
+    import asyncio
+
+    from ach_masker.litellm_guardrail import Guardrail
+
+    guardrail = Guardrail(
+        templates=["es"], exclude_models=["agent.*"], guardrail_name="mask", event_hook="pre_call"
+    )
+
+    def sent(model: str) -> list:
+        data = {"litellm_call_id": "call-1", "model": model, "messages": [user(f"DNI {DNI}")]}
+        asyncio.run(guardrail.async_pre_call_hook(None, None, data, "acompletion"))
+        SESSIONS.pop("call-1", None)
+        return data["messages"]
+
+    assert sent("agent.codex") == [user(f"DNI {DNI}")]
+    assert DNI not in json.dumps(sent("gpt-fake"))
+    assert DNI not in json.dumps(sent("an-agent.x"))
