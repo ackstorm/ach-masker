@@ -112,6 +112,17 @@ masks. Without `teams`, every caller is masked.
       teams: [ach-env-letters]
 ```
 
+To leave the requests to some models as they are, list the models on the same
+entry, as names or patterns. Use it for an agent published as a model: the
+agent needs the values for its tools, and its own model calls are masked.
+Masking both would number the tokens twice, and a token of the caller could
+come back as a value the agent read.
+
+```yaml
+      templates: [es, common]
+      exclude_models: ["agent.*"]
+```
+
 Every run is reported to LiteLLM's logs under the name of the entry that masks:
 that it ran, how long it took, and how many values of each type it masked
 (`{"DNI": 1, "IBAN": 2}`), never the values.
