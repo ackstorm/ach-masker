@@ -15,7 +15,6 @@ import httpx
 import pytest
 
 import ach_masker
-from ach_masker import Session, load
 from ach_masker.engine import SESSIONS, TOKEN
 
 DNI, IBAN, EMAIL = "12345678Z", "ES91 2100 0418 4502 0005 1332", "ana@example.com"
@@ -386,24 +385,19 @@ def ask(url: str, route: str, stream: bool) -> tuple[str, str]:
 def test_model_gets_tokens_and_client_gets_values(proxy, route, stream):
     text, tool = ask(proxy, route, stream)
 
-    (sent,) = RECEIVED
+    body = json.loads(*RECEIVED)
+    if route == "/v1/messages":
+        system = body.pop("system")
+    elif route == "/v1/responses":
+        system = body.pop("instructions")
+    else:
+        system = body["messages"].pop(0)["content"]
+    assert system == SYSTEM
+
+    sent = json.dumps(body)
     for value in (DNI, IBAN, EMAIL):
         assert value not in sent
     assert set(TOKEN.findall(sent)) == {"<EMAIL_1>", "<DNI_1>", "<IBAN_1>"}
-
-    body = json.loads(sent)
-    if route == "/v1/messages":
-        system = body["system"]
-    elif route == "/v1/responses":
-        system = body["instructions"]
-    else:
-        system = body["messages"][0]["content"]
-    session = Session(load(["es", "common"]))
-    masked, note = session.mask(SYSTEM), "\n\n" + session.note()
-    if route == "/v1/responses":
-        assert system == masked + note
-    else:
-        assert [part["text"] for part in system] == [masked, note]
     assert sent.count("stand for real personal data") == 1
 
     expected = f"Carta para {DNI}, {EMAIL}, {IBAN}. Fin"
@@ -497,11 +491,13 @@ MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), u
 @pytest.mark.parametrize(
     ("conversation", "told_in"),
     [
-        (anthropic(user("hola"), *MORE, system=EMAIL), "system"),
+        (anthropic(user("hola"), *MORE, system=EMAIL), 2),
+        (anthropic(user("hola"), *MORE, system=[{"type": "text", "text": EMAIL}]), 2),
         (anthropic(user("hola"), assistant("Hola"), user(EMAIL), *MORE, system="Gestor"), 2),
         (anthropic(user("hola"), assistant([TOOL_USE]), user([TOOL_RESULT]), *MORE), 2),
         (anthropic(user("hola"), assistant(EMAIL), user("Usalo"), *MORE), 2),
-        (chat({"role": "system", "content": EMAIL}, user("hola"), *MORE), 0),
+        (chat({"role": "system", "content": EMAIL}, user("hola"), *MORE), 3),
+        (chat(user("hola"), {"role": "developer", "content": EMAIL}, *MORE), 3),
         (chat({"role": "system", "content": "Gestor"}, user(EMAIL), *MORE), 1),
         (
             chat(
@@ -512,7 +508,8 @@ MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), u
             ),
             2,
         ),
-        (responses(user("hola"), *MORE, instructions=EMAIL), "instructions"),
+        (responses(user("hola"), *MORE, instructions=EMAIL), 2),
+        (responses({"role": "developer", "content": EMAIL}, user("hola"), *MORE), 3),
         (responses(user("hola"), assistant("Hola"), user(EMAIL), *MORE, instructions="Gestor"), 2),
         (
             responses(
@@ -534,7 +531,7 @@ MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), u
         ),
     ],
 )
-def test_the_note_comes_once_and_never_changes_what_was_already_sent(conversation, told_in):
+def test_the_note_comes_once_and_changes_no_system_prompt_nor_what_was_already_sent(conversation, told_in):
     import asyncio
     from copy import deepcopy
 
@@ -561,16 +558,18 @@ def test_the_note_comes_once_and_never_changes_what_was_already_sent(conversatio
         requests = [sent(count, as_parts) for count in range(1, len(whole[turns]) + 1)]
         for earlier, later in zip(requests, requests[1:]):
             assert later[turns][: len(earlier[turns])] == earlier[turns]
-            for key in ("system", "instructions"):
-                assert later.get(key) == earlier.get(key)
         last = requests[-1]
         assert json.dumps(last).count("stand for real personal data") == 1
-        assert has_note(last[told_in] if isinstance(told_in, str) else last[turns][told_in])
+        assert has_note(last[turns][told_in])
+        for key in ("system", "instructions"):
+            assert last.get(key) == whole.get(key)
+        for turn, original in zip(last[turns], whole[turns]):
+            if turn.get("role") in ("system", "developer"):
+                assert turn == original
 
     # The message with the note is the same whether the client sends it as a string or as parts.
-    if isinstance(told_in, int):
-        count = told_in + 1
-        assert sent(count, False)[turns][told_in] == sent(count, True)[turns][told_in]
+    count = told_in + 1
+    assert sent(count, False)[turns][told_in] == sent(count, True)[turns][told_in]
 
 
 def test_a_responses_input_that_is_one_string_gets_the_note_like_a_message():
