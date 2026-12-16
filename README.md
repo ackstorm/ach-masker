@@ -120,12 +120,13 @@ streamed:
 
 - **To the model:** the system prompt, message text, tool results and the tool
   calls already in the conversation are masked.
-- **The model is told:** a request with something masked gets a note at the end
-  of its system prompt (`system`, the first system message or `instructions`).
-  It says that the tokens stand for real values and are put back wherever the
-  model writes them, so it uses them as they are and does not remark on them.
-  The note names the first token of the conversation, so it stays the same on
-  every later request.
+- **The model is told:** the first system prompt or message with a token ends
+  with a note. It says that the tokens stand for real values and are put back
+  wherever the model writes them, so it uses them as they are and does not
+  remark on them. When the first token is in an assistant message, the note
+  goes in the next message.
+- **The prompt cache still hits:** everything before the first token goes as it
+  came, and the note is the same, in the same place, on every later request.
 - **From the model:** text and tool inputs are restored, so a tool the client
   runs gets the real values.
 - **Thinking blocks and reasoning items** are never rewritten, because the

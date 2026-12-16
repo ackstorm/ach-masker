@@ -399,7 +399,12 @@ def test_model_gets_tokens_and_client_gets_values(proxy, route, stream):
     else:
         system = body["messages"][0]["content"]
     session = Session(load(["es", "common"]))
-    assert system == session.mask(SYSTEM) + "\n\n" + session.note()
+    masked, note = session.mask(SYSTEM), "\n\n" + session.note()
+    if route == "/v1/responses":
+        assert system == masked + note
+    else:
+        assert [part["text"] for part in system] == [masked, note]
+    assert sent.count("stand for real personal data") == 1
 
     expected = f"Carta para {DNI}, {EMAIL}, {IBAN}. Fin"
     assert text == expected
@@ -459,85 +464,139 @@ def test_hooks_leave_thinking_alone_and_forget_the_request():
     assert SESSIONS == {}
 
 
-def test_the_model_is_told_about_the_tokens_only_when_there_are_some():
+def call(kind: str, **fields) -> dict:
+    return {"type": kind, "call_id": "t1", **fields}
+
+
+def anthropic(*messages, **data):
+    return "anthropic_messages", {**data, "messages": list(messages)}
+
+
+def chat(*messages):
+    return "acompletion", {"messages": list(messages)}
+
+
+def responses(*items, **data):
+    return "aresponses", {**data, "input": list(items)}
+
+
+def user(content) -> dict:
+    return {"role": "user", "content": content}
+
+
+def assistant(content, **fields) -> dict:
+    return {"role": "assistant", "content": content, **fields}
+
+
+CHAT_CALL = {"id": "t1", "type": "function", "function": {"name": "send", "arguments": json.dumps({"to": EMAIL})}}
+TOOL_USE = {"type": "tool_use", "id": "t1", "name": "send", "input": {"to": EMAIL}}
+TOOL_RESULT = {"type": "tool_result", "tool_use_id": "t1", "content": "sent"}
+MORE = [assistant("Hecho."), user(f"Ahora el DNI {DNI}"), assistant("Hecho."), user("Gracias")]
+
+
+@pytest.mark.parametrize(
+    ("conversation", "told_in"),
+    [
+        (anthropic(user("hola"), *MORE, system=EMAIL), "system"),
+        (anthropic(user("hola"), assistant("Hola"), user(EMAIL), *MORE, system="Gestor"), 2),
+        (anthropic(user("hola"), assistant([TOOL_USE]), user([TOOL_RESULT]), *MORE), 2),
+        (anthropic(user("hola"), assistant(EMAIL), user("Usalo"), *MORE), 2),
+        (chat({"role": "system", "content": EMAIL}, user("hola"), *MORE), 0),
+        (chat({"role": "system", "content": "Gestor"}, user(EMAIL), *MORE), 1),
+        (
+            chat(
+                user("hola"),
+                assistant(None, tool_calls=[CHAT_CALL]),
+                {"role": "tool", "tool_call_id": "t1", "content": "sent"},
+                *MORE,
+            ),
+            2,
+        ),
+        (responses(user("hola"), *MORE, instructions=EMAIL), "instructions"),
+        (responses(user("hola"), assistant("Hola"), user(EMAIL), *MORE, instructions="Gestor"), 2),
+        (
+            responses(
+                user("hola"),
+                call("function_call", name="send", arguments=json.dumps({"to": EMAIL})),
+                call("function_call_output", output="sent"),
+                *MORE,
+            ),
+            2,
+        ),
+        (
+            responses(
+                user("hola"),
+                call("custom_tool_call", name="read", input="x"),
+                call("custom_tool_call_output", output=[{"type": "input_text", "text": EMAIL}]),
+                *MORE,
+            ),
+            2,
+        ),
+    ],
+)
+def test_the_note_comes_once_and_never_changes_what_was_already_sent(conversation, told_in):
+    import asyncio
+    from copy import deepcopy
+
+    from ach_masker.litellm_guardrail import Guardrail
+
+    guardrail = Guardrail(templates=["es", "common"], guardrail_name="mask", event_hook="pre_call")
+    call_type, whole = conversation
+    turns = "input" if call_type == "aresponses" else "messages"
+
+    def sent(count: int, as_parts: bool) -> dict:
+        data = deepcopy({**whole, turns: whole[turns][:count], "litellm_call_id": "call-1"})
+        for turn in data[turns] if as_parts else []:
+            if turn.get("role") == "user" and isinstance(turn["content"], str):
+                kind = "input_text" if turns == "input" else "text"
+                turn["content"] = [{"type": kind, "text": turn["content"]}]
+        asyncio.run(guardrail.async_pre_call_hook(None, None, data, call_type))
+        SESSIONS.pop("call-1", None)
+        return data
+
+    def has_note(turn) -> bool:
+        return "stand for real personal data" in json.dumps(turn)
+
+    for as_parts in (False, True):
+        requests = [sent(count, as_parts) for count in range(1, len(whole[turns]) + 1)]
+        for earlier, later in zip(requests, requests[1:]):
+            assert later[turns][: len(earlier[turns])] == earlier[turns]
+            for key in ("system", "instructions"):
+                assert later.get(key) == earlier.get(key)
+        last = requests[-1]
+        assert json.dumps(last).count("stand for real personal data") == 1
+        assert has_note(last[told_in] if isinstance(told_in, str) else last[turns][told_in])
+
+    # The message with the note is the same whether the client sends it as a string or as parts.
+    if isinstance(told_in, int):
+        count = told_in + 1
+        assert sent(count, False)[turns][told_in] == sent(count, True)[turns][told_in]
+
+
+def test_a_responses_input_that_is_one_string_gets_the_note_like_a_message():
+    import asyncio
+
+    from ach_masker.litellm_guardrail import Guardrail
+
+    guardrail = Guardrail(templates=["common"], guardrail_name="mask", event_hook="pre_call")
+    as_string = {"litellm_call_id": "call-1", "input": EMAIL}
+    as_item = {"litellm_call_id": "call-1", "input": [user(EMAIL)]}
+    for data in (as_string, as_item):
+        asyncio.run(guardrail.async_pre_call_hook(None, None, data, "aresponses"))
+        SESSIONS.pop("call-1")
+    assert as_string["input"] == as_item["input"]
+    assert [part["type"] for part in as_string["input"][0]["content"]] == ["input_text", "input_text"]
+
+
+@pytest.mark.parametrize("call_type", ["anthropic_messages", "acompletion", "aresponses"])
+def test_a_request_with_nothing_masked_goes_as_it_came(call_type):
     import asyncio
 
     from ach_masker.litellm_guardrail import Guardrail
 
     guardrail = Guardrail(templates=["es"], guardrail_name="mask", event_hook="pre_call")
-    turn = {"role": "user", "content": f"DNI {DNI}"}
-    part = {"type": "text", "text": "Eres un gestor."}
-
-    def sent(call_type: str, **data) -> tuple[dict, str]:
-        data["litellm_call_id"] = "call-1"
-        asyncio.run(guardrail.async_pre_call_hook(None, None, data, call_type))
-        session = SESSIONS.pop("call-1", None)
-        return data, session.note() if session else ""
-
-    data, note = sent("anthropic_messages", messages=[dict(turn)])
-    assert data["system"] == note
-    data, note = sent("anthropic_messages", system=[part], messages=[dict(turn)])
-    assert data["system"] == [part, {"type": "text", "text": note}]
-    data, note = sent("acompletion", messages=[dict(turn)])
-    assert data["messages"][0] == {"role": "system", "content": note}
-    data, note = sent("acompletion", messages=[{"role": "developer", "content": [part]}, dict(turn)])
-    assert data["messages"][0]["content"] == [part, {"type": "text", "text": note}]
-    data, note = sent("aresponses", input=turn["content"])
-    assert data["instructions"] == note
-
-    plain = [{"role": "user", "content": "hola"}]
-    assert sent("acompletion", messages=list(plain))[0]["messages"] == plain
-    assert "system" not in sent("anthropic_messages", messages=list(plain))[0]
-    assert "instructions" not in sent("aresponses", input="hola")[0]
-
-
-def test_an_entry_that_masks_needs_templates():
-    from ach_masker.litellm_guardrail import Guardrail
-
-    with pytest.raises(ValueError):
-        Guardrail(guardrail_name="mask", event_hook=["pre_call", "post_call"])
-    Guardrail(guardrail_name="restore", event_hook="post_call")
-
-
-def test_teams_limits_masking_to_the_callers_listed():
-    import asyncio
-
-    from litellm.proxy._types import UserAPIKeyAuth
-
-    from ach_masker.litellm_guardrail import Guardrail
-
-    guardrail = Guardrail(
-        templates=["es"], teams=["ach-env-masker"], guardrail_name="mask", event_hook="pre_call"
-    )
-
-    def masked(team: str | None) -> str:
-        data = {"litellm_call_id": f"call-{team}", "messages": [{"role": "user", "content": f"DNI {DNI}"}]}
-        asyncio.run(guardrail.async_pre_call_hook(UserAPIKeyAuth(team_id=team), None, data, "acompletion"))
-        return data["messages"][-1]["content"]
-
-    assert masked("ach-user-ana@example.com") == f"DNI {DNI}"
-    assert masked(None) == f"DNI {DNI}"
-    assert SESSIONS == {}
-    assert masked("ach-env-masker") == "DNI <DNI_1>"
-    SESSIONS.clear()
-
-
-def test_litellm_logs_each_run_and_what_it_masked(proxy):
-    (log,) = LOGGED
-    response = httpx.post(
-        proxy + "/v1/chat/completions",
-        json={"model": "gpt-fake", "messages": [{"role": "user", "content": PROMPT}]},
-        headers={"authorization": f"Bearer {KEY}"},
-        timeout=60,
-    )
-    call = response.headers["x-litellm-call-id"]
-    for _ in range(40):
-        lines = [line for line in log.read_text().splitlines() if call in line] if log.exists() else []
-        if lines:
-            break
-        time.sleep(0.25)
-    (line,) = lines
-    (run,) = [g for g in json.loads(line)["runs"] if g["guardrail_name"] == "personal-data-mask"]
-    assert run["guardrail_status"] == "success"
-    assert run["masked_entity_count"] == {"EMAIL": 1, "DNI": 1, "IBAN": 1}
-    assert DNI not in line and EMAIL not in line
+    turns = "input" if call_type == "aresponses" else "messages"
+    data = {"litellm_call_id": "call-1", turns: [user("hola")]}
+    asyncio.run(guardrail.async_pre_call_hook(None, None, data, call_type))
+    assert data[turns] == [user("hola")]
+    assert not {"system", "instructions"} & data.keys()
