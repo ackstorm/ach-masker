@@ -1,6 +1,6 @@
 [project]
 name = "ach-masker"
-version = "0.1.2"
+version = "0.1.3"
 description = "Reversible masking of personal data for AI gateways"
 readme = "README.md"
 license = "MIT"

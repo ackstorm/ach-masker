@@ -14,10 +14,12 @@ those LiteLLM team ids; without it, every caller is masked.
 Or as two entries with one mode each, `pre_call` with the templates and `post_call`
 without: every entry in a LiteLLM process shares the tokens of a request.
 
-The first system prompt or message with a token ends with a note that tells the model
-what the tokens are. An assistant message leaves it to the next one. What precedes a
-first token was sent in earlier requests, and changing it would invalidate the
-provider's prompt cache.
+System prompts pass untouched, personal data included: providers cache them across
+conversations, and changing one would invalidate that cache.
+
+The first message with a token ends with a note that tells the model what the tokens
+are. An assistant message leaves it to the next one. What precedes a first token was
+sent in earlier requests, and changing it would invalidate the cache as well.
 
 Thinking blocks are signed by the model, so they pass untouched in both directions.
 """
@@ -37,6 +39,7 @@ _DELTA_FIELDS = {"text_delta": "text", "input_json_delta": "partial_json"}
 _TEXT_PARTS = {"input_text", "output_text", "text"}
 _RESPONSES = ("responses", "aresponses")
 _TOOL_OUTPUTS = ("function_call_output", "custom_tool_call_output")
+_SYSTEM_ROLES = ("system", "developer")
 
 
 def _json_escaped(value: str) -> str:
@@ -226,12 +229,9 @@ class Guardrail(CustomGuardrail):
         start = time.time()
         session = Session(self._detectors)
         told = False
-        if "system" in data:
-            data["system"] = _content(data["system"], session.mask)
-            if session.originals:
-                data["system"] = _with_note(data["system"], _note(session))
-                told = True
         for message in data.get("messages") or []:
+            if message.get("role") in _SYSTEM_ROLES:
+                continue
             if "content" in message:
                 message["content"] = _content(message["content"], session.mask)
             for call in message.get("tool_calls") or []:
@@ -241,15 +241,13 @@ class Guardrail(CustomGuardrail):
                 message["content"] = _with_note(message.get("content"), _note(session))
                 told = True
         if call_type in _RESPONSES:
-            _rewrite(data, "instructions", session.mask)
-            if session.originals:
-                data["instructions"] += _note(session)
-                told = True
             _rewrite(data, "input", session.mask)
-            if isinstance(data.get("input"), str) and session.originals and not told:
+            if isinstance(data.get("input"), str) and session.originals:
                 data["input"] = [{"role": "user", "content": data["input"]}]
             items = data.get("input")
             for item in items if isinstance(items, list) else []:
+                if _get(item, "role") in _SYSTEM_ROLES:
+                    continue
                 _rewrite_item(item, session.mask, session.mask)
                 if session.originals and not told and (key := _note_key(item)):
                     _set(item, key, _with_note(_get(item, key), _note(session), "input_text"))

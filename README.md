@@ -118,13 +118,12 @@ logs it. After a change, check the startup log for `Skipping guardrail`.
 It covers `/v1/chat/completions`, `/v1/messages` and `/v1/responses`, whole and
 streamed:
 
-- **To the model:** the system prompt, message text, tool results and the tool
-  calls already in the conversation are masked.
-- **The model is told:** the first system prompt or message with a token ends
-  with a note. It says that the tokens stand for real values and are put back
-  wherever the model writes them, so it uses them as they are and does not
-  remark on them. When the first token is in an assistant message, the note
-  goes in the next message.
+- **To the model:** message text, tool results and the tool calls already in the
+  conversation are masked. System prompts are not touched (see [Limits](#limits)).
+- **The model is told:** the first message with a token ends with a note. It says
+  that the tokens stand for real values and are put back wherever the model
+  writes them, so it uses them as they are and does not remark on them. When the
+  first token is in an assistant message, the note goes in the next message.
 - **The prompt cache still hits:** everything before the first token goes as it
   came, and the note is the same, in the same place, on every later request.
 - **From the model:** text and tool inputs are restored, so a tool the client
@@ -136,6 +135,11 @@ Tested against LiteLLM 1.113.4 with a fake model (`tests/test_litellm.py`).
 
 ## Limits
 
+- **Personal data in a system prompt reaches the model as it is.** This is by
+  design: `system`, `instructions` and the messages with role `system` or
+  `developer` pass untouched, neither masked nor given the note. Providers cache
+  system prompts across conversations, and changing one would invalidate a cache
+  that is not ours.
 - A conversation the provider stores (`previous_response_id` on the Responses
   API) is not supported: each request numbers its tokens from 1, so a token of
   an earlier turn can be restored to another value.
